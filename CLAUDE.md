@@ -36,7 +36,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 - `config`: konfiguracija (`SecurityConfig`, `JwtProperties`, `TermsProperties`, `CloudinaryProperties`, `BookingProperties`, `PasswordResetProperties`, `EmailVerificationProperties`, `MailProperties`, `AsyncConfig`).
 - `storage`: skladište slika iza interfejsa `ImageStorage` (`CloudinaryImageStorage`); servisi ne znaju za Cloudinary, pa se servis može zameniti jednom klasom. U testovima ga zamenjuje `FakeImageStorage` (`@Primary`, bez mreže).
 - `mail`: slanje mejla iza interfejsa `EmailSender` (`ResendEmailSender`, postoji samo kad je ključ podešen). U testovima ga uvek zamenjuje `FakeEmailSender` (`@Primary`), i kad `.env` ima ključ.
-- `common`: `bank` (`BankAccountNumber`), `exception` (`ErrorCode`, `ApiException` i njene podklase `NotFoundException`, `ConflictException`, `BadRequestException`, `ForbiddenException`, `GlobalExceptionHandler`) i `time` (`AppTime`, `Clock` bean).
+- `common`: `bank` (`BankAccountNumber`), `hash` (`Sha256`), `exception` (`ErrorCode`, `ApiException` i njene podklase `NotFoundException`, `ConflictException`, `BadRequestException`, `ForbiddenException`, `GlobalExceptionHandler`) i `time` (`AppTime`, `Clock` bean).
 - Testovi prate isti raspored paketa (`controller.listing.ChangeRequestFlowTest`...); zajednički pomoćnik za testove oglasa je `controller.listing.ListingTestSupport`.
 
 ## Konvencije modela
@@ -73,7 +73,10 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
     - `PUT /me/bank-account` (`hasRole('OWNER')`) sa `bankAccount` i `currentPassword` (da ukraden token ne preusmeri isplate); uloga se proverava i iz baze (403 `NOT_A_HOST`), ista provera računa kao "Postani domaćin". `UserResponse.bankAccount` vidi samo sam korisnik.
     - `changePassword` i `updateBankAccount` nemaju `@Transactional` (BCrypt); upis ide u kratku transakciju preko `TransactionTemplate`.
     - Slika profila: `PUT /me/image` (multipart, deo `file`, iste provere kao slike oglasa: `storage.ImageFiles`) zamenjuje staru, `DELETE /me/image`. Bez pregleda admina; admin uklanja neprikladnu sa `DELETE /api/admin/users/{id}/image`. Upload ide van transakcije, upis pod lockom korisnika (`UserRepo.findByIdForUpdate`), stari fajl se briše iz skladišta tek posle upisa; `User.imagePublicId` služi za brisanje.
-    - Brisanje naloga: kasnije.
+- Brisanje naloga (`AccountDeletionService`, odluka tima): anonimizacija, ne brisanje redova. Ime, prezime, telefon, račun i slika se brišu (slika i iz skladišta, posle commit-a), email postaje `deleted-{id}@deleted.invalid`, lozinka neupotrebljiva, `User.deletedAt`. Stare rezervacije i uplate ostaju (druga strana i evidencija), recenzije ostaju sa `firstName = null` (frontend prikazuje "Bivši korisnik"), oglasi postaju `DELETED` (budući termini ture `CANCELLED`), a omiljeni, otvoreni linkovi za lozinku i mejlovi korisnika se brišu. Obrisan nalog ne dobija mejlove (`EmailOutbox.add` ih preskače), a stari token vraća 401 (`UserRepo.findBlockedById`). Admin se ne briše (403 `CANNOT_DELETE_ADMIN`), ponovno brisanje -> 409 `USER_ALREADY_DELETED`.
+    - Korisnik: `POST /api/users/me/delete` sa `currentPassword` (204; pogrešna -> 400 `CURRENT_PASSWORD_INVALID`, BCrypt van transakcije). Dok ima aktivnih rezervacija (`BookingStatus.ACTIVE`, kao gost ili na svojim oglasima, i započet boravak) -> 409 `ACCOUNT_HAS_ACTIVE_BOOKINGS` (`params.activeBookings`, `params.bookingIds`). Email posle može ponovo da se registruje.
+    - Admin: `POST /api/admin/users/{id}/delete` sa `reason` (do 255, vidi ga samo admin, a gosti kao razlog otkazivanja): sve aktivne rezervacije korisnika (kao gost i na njegovim oglasima) -> `CANCELLED_BY_ADMIN` sa 100 % povrata, pa anonimizacija uz `deletionReason`. SHA-256 emaila ide u `User.bannedEmailHash`, pa registracija sa tim emailom vraća 403 `EMAIL_BANNED`. Penali za domaćina su i dalje ručni (spec 9.4). Odgovor `AdminUserResponse` (`deletedAt`, `deletionReason`).
+    - Sve u jednoj kratkoj transakciji: lock korisnika, pa lock svakog njegovog oglasa (kao pri kreiranju rezervacije), pa tek onda čitanje rezervacija.
 - Admin pregled korisnika (`AdminUserService`, `/api/admin/users`, `hasRole('ADMIN')`): `GET ?q=&role=&blocked=` (najnoviji prvi; `q` je deo emaila, imena ili prezimena, `%` i `_` se traže doslovno), `GET /{id}` (`AdminUserResponse`: profil, uslovi, blokada, `listingCount` bez `DELETED`, `bookingCount` kao gost, `ownerCancellationCount` za sve vreme; bez računa za isplatu).
 - Blokada (odluka tima): `POST /api/admin/users/{id}/block` sa `reason` (vidi ga samo admin) i `POST /{id}/unblock`; admin se ne blokira (403 `CANNOT_BLOCK_ADMIN`), ponovna blokada / odblokiranje -> 409 `USER_ALREADY_BLOCKED` / `USER_NOT_BLOCKED`. Važi odmah: svaki zahtev sa tokenom blokiranog korisnika -> 403 `USER_BLOCKED` (i na javnim rutama; bez tokena javne rute rade), login sa tačnom lozinkom -> 403 `USER_BLOCKED` (sa pogrešnom isti 401 kao inače). Oglasi blokiranog domaćina (odluka tima) nestaju iz pretrage i ne primaju nove rezervacije (409 `LISTING_NOT_BOOKABLE`, gost ne saznaje zašto), a stranica oglasa i omiljeni ih prikazuju sa `bookable = false` (`PublicListingService.bookable`); status oglasa se ne menja, pa se posle odblokiranja sve vraća samo. Postojeće rezervacije se ne diraju; admin ih po potrebi otkazuje (`CANCELLED_BY_ADMIN`), a zahtevi koje domaćin ne može da odobri ističu posle 24h.
 - Potvrda emaila (`EmailVerificationService`, odluka tima: prijava da, akcije ne):
@@ -113,7 +116,6 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 - Request-ovi za smeštaj i turu (`AccommodationRequest`, `TourRequest`) su ravni JSON objekti i implementiraju zajednički interfejs `ListingRequest`, pa se zajednička pravila proveravaju jednom (`OwnerListingService.checkCommonRules`).
 - Pravila koja važe za sve oglase: `minGuests <= maxGuests`; smeštaj još `minGuests <= baseGuests <= maxGuests`. Otkazivanje: `FREE` traži `freeCancellationDays` i ne sme imati `refundPercentage`; `PARTIAL` traži `refundPercentage`, a `freeCancellationDays` je opcion; `NON_REFUNDABLE` nema ni jedno ni drugo. Kapara (`depositPercentage > 0`) nije dozvoljena uz `ON_SITE`.
 - `ListingResponse` ima `accommodation` ili `tour` (tačno jedno popunjeno, prema `type`). `ListingSummaryResponse.price` je cena noćenja (smeštaj) ili cena po osobi (tura).
-- `district` je za sada slobodan tekst (šifarnik je otvorena odluka).
 
 ## Karakteristike, slike, termini tura
 
@@ -133,7 +135,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 ## Pretraga i prikaz za goste
 
 - Javno, bez tokena (`PublicListingController`, `SecurityConfig`): `GET /api/listings` (pretraga), `GET /api/listings/{id}` (stranica oglasa), `GET /api/listings/{id}/availability?from=&to=` (kalendar smeštaja, podrazumevano godinu dana).
-- Pretraga (`ListingSearchRequest`, svi filteri opcioni): `q` (naziv, mesto, opština, okrug), `type`, `district`, `guests`, `dateFrom`/`dateTo`, `minPrice`/`maxPrice`, `featureIds` (oglas mora imati sve), `sort` (`NEWEST`, `RATING`, `PRICE_ASC`, `PRICE_DESC`). Samo `APPROVED` oglasi domaćina koji nije blokiran. Kriterijumi su JPA `Specification` (`ListingSearchSpecs`); uslovi podtipa su podupiti, pa ista specifikacija radi i za `Listing` i za `Accommodation` / `Tour`.
+- Pretraga (`ListingSearchRequest`, svi filteri opcioni): `q` (naziv, mesto, opština), `type`, `guests`, `dateFrom`/`dateTo`, `minPrice`/`maxPrice`, `featureIds` (oglas mora imati sve), `sort` (`NEWEST`, `RATING`, `PRICE_ASC`, `PRICE_DESC`). Samo `APPROVED` oglasi domaćina koji nije blokiran. Kriterijumi su JPA `Specification` (`ListingSearchSpecs`); uslovi podtipa su podupiti, pa ista specifikacija radi i za `Listing` i za `Accommodation` / `Tour`.
 - Datumi: smeštaj = dolazak / odlazak, noći `[dateFrom, dateTo - 1]` ne smeju se preklapati sa aktivnom rezervacijom (`BookingStatus.ACTIVE`) ni sa `UnavailablePeriod`. Tura = postoji termin `OPEN`/`CONFIRMED` koji počinje između `dateFrom` i `dateTo` i ima dovoljno slobodnih mesta; tura bez ijednog budućeg slobodnog termina se ne prikazuje. Period najviše 90 dana, `dateFrom` od danas.
 - Cena se filtrira i sortira samo uz `type` (cena noćenja i cena po osobi nisu uporedive), inače 400 `PRICE_FILTER_NEEDS_TYPE`; tada se pretražuje preko `AccommodationRepo` / `TourRepo`, jer samo tamo postoji polje cene za sortiranje. `RATING` stavlja oglase bez ocene na kraj (`ListingSearchSpecs.orderByRating`).
 - Kartica (`ListingCardResponse`): `price` po noći / po osobi, `totalPrice` po formuli iz spec-a 1.3 (`ListingPrices`) kad pretraga ima dovoljno podataka, `mainImageUrl`. Glavne slike cele strane jednim upitom (`MainImages`): gost vidi samo `APPROVED`, domaćin i admin i `PENDING`.
@@ -200,11 +202,8 @@ Spoljne stvari i integracije rade se na kraju, kad je sav ostali posao gotov: do
 
 ## Otvorene odluke (ne implementirati bez dogovora tima)
 
-Okrug kao šifarnik, naziv kapara ili avans, online plaćanje i provajder, plan i provizija domaćina, verifikacija telefona. Trenutno stanje je u planskom dokumentu.
+Naziv kapara ili avans, online plaćanje i provajder, plan i provizija domaćina, verifikacija telefona. Trenutno stanje je u planskom dokumentu.
 
-Iz rada na adminu (novembar 2026):
-
-- Brisanje naloga: šta biva sa ličnim podacima, recenzijama, oglasima i rezervacijama.
 
 ## Git
 

@@ -36,7 +36,6 @@ final class ListingFields {
             common("address", Listing::getAddress, Listing::setAddress),
             common("place", Listing::getPlace, Listing::setPlace),
             common("municipality", Listing::getMunicipality, Listing::setMunicipality),
-            common("district", Listing::getDistrict, Listing::setDistrict),
             common("latitude", Listing::getLatitude, (l, v) -> l.setLatitude(toDecimal(v))),
             common("longitude", Listing::getLongitude, (l, v) -> l.setLongitude(toDecimal(v))),
             common("cancellationPolicy", Listing::getCancellationPolicy,

@@ -45,7 +45,6 @@ class OwnerListingFlowTest {
                 .andExpect(jsonPath("$.type").value("ACCOMMODATION"))
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.name").value("Brvnara na Tari"))
-                .andExpect(jsonPath("$.district").value("Zlatiborski"))
                 .andExpect(jsonPath("$.freeCancellationDays").value(7))
                 .andExpect(jsonPath("$.reviewCount").value(0))
                 .andExpect(jsonPath("$.accommodation.basePricePerNight").value(5000.00))
@@ -222,7 +221,7 @@ class OwnerListingFlowTest {
         return """
                 {"name": "Brvnara na Tari", "description": "Pogled na Drinu",
                  "minGuests": 1, "maxGuests": 4,
-                 "place": "Mitrovac", "municipality": "Bajina Bašta", "district": "Zlatiborski",
+                 "place": "Mitrovac", "municipality": "Bajina Bašta",
                  "latitude": 43.927351, "longitude": 19.431528,
                  "cancellationPolicy": "%s", "paymentMethod": "COMBINED", "depositPercentage": 20,
                  "freeCancellationDays": %s, "refundPercentage": %s,
@@ -234,7 +233,7 @@ class OwnerListingFlowTest {
     private static String tourJson() {
         return """
                 {"name": "Rafting Drinom", "minGuests": 2, "maxGuests": 12,
-                 "place": "Perućac", "municipality": "Bajina Bašta", "district": "Zlatiborski",
+                 "place": "Perućac", "municipality": "Bajina Bašta",
                  "latitude": 43.957300, "longitude": 19.430100,
                  "cancellationPolicy": "NON_REFUNDABLE", "paymentMethod": "ON_SITE",
                  "durationDays": 2, "difficulty": "MODERATE", "pricePerPerson": 3500}

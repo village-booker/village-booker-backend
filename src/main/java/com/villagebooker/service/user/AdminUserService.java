@@ -59,13 +59,15 @@ public class AdminUserService {
         return toResponse(find(userId));
     }
 
-    // Takes effect at once: JwtAuthFilter checks every request. Listings and bookings of the user are not touched
-    // (what happens to them is still open).
+
     @Transactional
     public AdminUserResponse block(Long userId, BlockUserRequest request) {
         User user = find(userId);
         if (user.getRole() == Role.ADMIN) {
             throw new ForbiddenException(ErrorCode.CANNOT_BLOCK_ADMIN, "An admin account cannot be blocked.");
+        }
+        if (user.getDeletedAt() != null) {
+            throw new ConflictException(ErrorCode.USER_ALREADY_DELETED, "User " + userId + " is deleted.");
         }
         if (user.getBlockedAt() != null) {
             throw new ConflictException(ErrorCode.USER_ALREADY_BLOCKED, "User " + userId + " is already blocked.");

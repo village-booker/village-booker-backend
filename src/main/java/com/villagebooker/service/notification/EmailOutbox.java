@@ -18,7 +18,8 @@ public class EmailOutbox {
     private final EmailMessageRepo emailRepo;
     private final EmailDispatcher dispatcher;
 
-    public void add(List<EmailMessage> emails) {
+    public void add(List<EmailMessage> all) {
+        List<EmailMessage> emails = all.stream().filter(e -> e.getRecipient().getDeletedAt() == null).toList();
         if (emails.isEmpty()) {
             return;
         }

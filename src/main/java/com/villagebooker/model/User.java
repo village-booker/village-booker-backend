@@ -15,7 +15,8 @@ import java.time.Instant;
 @Entity
 @Getter
 @Setter
-@Table(name = "app_user")
+@Table(name = "app_user",
+        indexes = @Index(name = "idx_app_user_banned_email_hash", columnList = "banned_email_hash"))
 @AllArgsConstructor
 @NoArgsConstructor
 public class User {
@@ -91,4 +92,13 @@ public class User {
     // need it (EmailVerificationService.requireVerified)
     @Column(name = "email_verified_at")
     private Instant emailVerifiedAt;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    @Column(name = "deletion_reason", length = 1000)
+    private String deletionReason;
+
+    @Column(name = "banned_email_hash", length = 64)
+    private String bannedEmailHash;
 }

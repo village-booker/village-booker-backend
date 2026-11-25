@@ -9,6 +9,10 @@ import com.villagebooker.enums.user.Role;
 import com.villagebooker.service.user.AdminUserService;
 import com.villagebooker.service.user.ProfileImageService;
 import jakarta.validation.Valid;
+import com.villagebooker.service.user.AccountDeletionService;
+import com.villagebooker.dto.user.AdminDeleteUserRequest;
+import com.villagebooker.security.AuthUser;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
@@ -30,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminUserController {
 
     private final AdminUserService adminUserService;
+    private final AccountDeletionService accountDeletionService;
     private final ProfileImageService profileImageService;
 
     // newest first
@@ -50,6 +55,13 @@ public class AdminUserController {
     @PostMapping("/{id}/block")
     public AdminUserResponse block(@PathVariable Long id, @Valid @RequestBody BlockUserRequest request) {
         return adminUserService.block(id, request);
+    }
+
+    @PostMapping("/{id}/delete")
+    public AdminUserResponse delete(@PathVariable Long id, @AuthenticationPrincipal AuthUser admin,
+                                    @Valid @RequestBody AdminDeleteUserRequest request) {
+        accountDeletionService.deleteByAdmin(id, admin.id(), request);
+        return adminUserService.get(id);
     }
 
     @PostMapping("/{id}/unblock")

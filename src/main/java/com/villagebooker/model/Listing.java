@@ -20,7 +20,6 @@ import java.util.Set;
 @Table(name = "listing",
         indexes = {
                 @Index(name = "idx_listing_owner", columnList = "owner_id"),
-                @Index(name = "idx_listing_district", columnList = "district"),
                 @Index(name = "idx_listing_status", columnList = "status")
         },
         check = {
@@ -75,9 +74,6 @@ public abstract class Listing {
 
     @Column(name = "municipality")
     private String municipality;
-
-    @Column(name = "district")
-    private String district;
 
     @Column(name = "rating", precision = 3, scale = 2)
     private BigDecimal rating;

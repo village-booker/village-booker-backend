@@ -13,7 +13,6 @@ public record ListingCardResponse(
         String name,
         String place,
         String municipality,
-        String district,
         Integer minGuests,
         Integer maxGuests,
         BigDecimal price,

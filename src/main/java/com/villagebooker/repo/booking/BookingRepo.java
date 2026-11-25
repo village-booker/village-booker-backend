@@ -92,6 +92,10 @@ public interface BookingRepo extends JpaRepository<Booking, Long>, JpaSpecificat
 
     long countByGuestId(Long guestId);
 
+    List<Booking> findByGuestIdAndStatusIn(Long guestId, Collection<BookingStatus> statuses);
+
+    List<Booking> findByListingOwnerIdAndStatusIn(Long ownerId, Collection<BookingStatus> statuses);
+
     long countByListingOwnerIdAndStatus(Long ownerId, BookingStatus status);
 
     // spec 9.4: hosts by the number of their cancellations since a moment, most first (penalties are decided by hand)

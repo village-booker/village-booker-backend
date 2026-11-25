@@ -23,8 +23,6 @@ public interface ListingRequest {
 
     String municipality();
 
-    String district();
-
     BigDecimal latitude();
 
     BigDecimal longitude();

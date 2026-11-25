@@ -22,8 +22,9 @@ public interface UserRepo extends JpaRepository<User, Long>, JpaSpecificationExe
 
     boolean existsByIdAndEmailVerifiedAtIsNotNull(Long id);
 
-    // JwtAuthFilter on every request with a token: empty = the user no longer exists
-    @Query("select case when u.blockedAt is null then false else true end from User u where u.id = :id")
+    boolean existsByBannedEmailHash(String bannedEmailHash);
+
+    @Query("select case when u.blockedAt is null then false else true end from User u where u.id = :id and u.deletedAt is null")
     Optional<Boolean> findBlockedById(@Param("id") Long id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

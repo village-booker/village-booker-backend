@@ -1,5 +1,6 @@
 package com.villagebooker.service.auth;
 
+import com.villagebooker.common.hash.Sha256;
 import com.villagebooker.common.exception.BadRequestException;
 import com.villagebooker.common.exception.ErrorCode;
 import com.villagebooker.config.PasswordResetProperties;
@@ -17,14 +18,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.List;
 
 // "Forgot password": a one-time link by email (saved to email_message like every other email), valid for
@@ -87,11 +84,6 @@ public class PasswordResetService {
     }
 
     private static String hash(String token) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+        return Sha256.hex(token);
     }
 }

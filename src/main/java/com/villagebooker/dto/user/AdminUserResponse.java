@@ -24,6 +24,8 @@ public record AdminUserResponse(
         // null = not blocked
         Instant blockedAt,
         String blockReason,
+        Instant deletedAt,
+        String deletionReason,
         // listings that are not DELETED
         long listingCount,
         // bookings made as a guest, in any status
@@ -37,6 +39,7 @@ public record AdminUserResponse(
         return new AdminUserResponse(user.getId(), user.getEmail(), user.getFirstName(), user.getLastName(),
                 user.getPhone(), user.getImageUrl(), user.getRole(), user.getLanguage(), user.getCreatedAt(),
                 user.getTermsVersion(), user.getTermsAcceptedAt(), user.getHostTermsVersion(),
-                user.getHostTermsAcceptedAt(), user.getBlockedAt(), user.getBlockReason(), listingCount, bookingCount, ownerCancellationCount);
+                user.getHostTermsAcceptedAt(), user.getBlockedAt(), user.getBlockReason(),
+                user.getDeletedAt(), user.getDeletionReason(), listingCount, bookingCount, ownerCancellationCount);
     }
 }

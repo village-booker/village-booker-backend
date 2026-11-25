@@ -453,7 +453,7 @@ Sledece:
 6. [x] Mejlovi preko dogadjaja (sekcija 14): za sada se samo upisuju u outbox `EmailMessage` (`PENDING`); slanje preko provajdera na kraju.
 7. [x] Recenzije (preracun `rating` / `reviewCount`, odgovor domacina, uklanjanje od strane admina), omiljene, nedostupni periodi, prijava recenzije adminu (`ReviewReport`: korisnik prijavljuje, admin uklanja recenziju ili odbacuje prijave).
    - [x] Admin pregled: korisnici (lista, detalji), sve rezervacije sa uplatama, otkazivanja domacina (9.4).
-   - [x] Blokada korisnika (vazi odmah, i za vec izdate tokene), admin uklanja uslugu (`UKLONJENA_ADMIN`), brisanje usluge bez otkazivanja rezervacija (9.3). Oglasi blokiranog domacina nisu u pretrazi i ne primaju nove rezervacije; admin otkazuje bilo koju aktivnu rezervaciju (`OTKAZANO_ADMIN`, povrat po izboru admina). Brisanje naloga: posle odluke tima.
+   - [x] Blokada korisnika (vazi odmah, i za vec izdate tokene), admin uklanja uslugu (`UKLONJENA_ADMIN`), brisanje usluge bez otkazivanja rezervacija (9.3). Oglasi blokiranog domacina nisu u pretrazi i ne primaju nove rezervacije; admin otkazuje bilo koju aktivnu rezervaciju (`OTKAZANO_ADMIN`, povrat po izboru admina). Brisanje naloga (odluka tima): anonimizacija; korisnik ne moze dok ima aktivnih rezervacija, a admin ih otkazuje (`OTKAZANO_ADMIN`, 100% povrata) i zabranjuje ponovnu registraciju tim emailom. Penali i dalje rucno (9.4).
 8. Kasnije: Flyway (`EXCLUDE`, `lower(email)`), Stripe (sekcija 7), slanje mejlova iz outbox-a (provajder), penali.
 
 Testovi uz svaki korak:

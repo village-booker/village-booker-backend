@@ -132,7 +132,8 @@ public class NotificationMails {
         params.put("total", money(b.getTotalPrice()));
         params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue()) : null);
         params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount()));
-        params.put("guest", guest.getFirstName() + " " + guest.getLastName());
+        params.put("guest", guest.getDeletedAt() != null ? (sr ? "Bivši korisnik" : "Former user")
+                : guest.getFirstName() + " " + guest.getLastName());
         params.put("note", b.getNote());
         params.put("reason", b.getCancellationReason());
         params.put("deadline", b.getExpiresAt() == null ? null : moment(b.getExpiresAt(), sr));

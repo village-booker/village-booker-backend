@@ -1,5 +1,6 @@
 package com.villagebooker.service.auth;
 
+import com.villagebooker.common.hash.Sha256;
 import com.villagebooker.config.TermsProperties;
 import com.villagebooker.security.JwtService;
 import com.villagebooker.dto.auth.AuthResponse;
@@ -60,6 +61,9 @@ public class AuthService {
         String email = normalizeEmail(request.email());
         if (userRepo.existsByEmail(email)) {
             throw new ConflictException(ErrorCode.EMAIL_ALREADY_REGISTERED, "Email is already registered.");
+        }
+        if (userRepo.existsByBannedEmailHash(Sha256.hex(email))) {
+            throw new ForbiddenException(ErrorCode.EMAIL_BANNED, "This email cannot be registered.");
         }
         checkPasswordLength(request.password());
         String passwordHash = passwordEncoder.encode(request.password());

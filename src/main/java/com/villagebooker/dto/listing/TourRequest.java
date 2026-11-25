@@ -23,7 +23,6 @@ public record TourRequest(
         @Size(max = 255) String address,
         @NotBlank @Size(max = 100) String place,
         @NotBlank @Size(max = 100) String municipality,
-        @NotBlank @Size(max = 100) String district,
         @NotNull @DecimalMin("-90") @DecimalMax("90") @Digits(integer = 3, fraction = 6) BigDecimal latitude,
         @NotNull @DecimalMin("-180") @DecimalMax("180") @Digits(integer = 3, fraction = 6) BigDecimal longitude,
         @NotNull CancellationPolicy cancellationPolicy,

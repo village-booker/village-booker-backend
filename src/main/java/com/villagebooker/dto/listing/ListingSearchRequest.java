@@ -18,7 +18,6 @@ import java.util.List;
 public record ListingSearchRequest(
         @Size(max = 100) String q,
         ListingType type,
-        @Size(max = 100) String district,
         @Min(1) @Max(1000) Integer guests,
         LocalDate dateFrom,
         LocalDate dateTo,
@@ -29,5 +28,5 @@ public record ListingSearchRequest(
 ) {
 
     public static final ListingSearchRequest EMPTY =
-            new ListingSearchRequest(null, null, null, null, null, null, null, null, null, null);
+            new ListingSearchRequest(null, null, null, null, null, null, null, null, null);
 }

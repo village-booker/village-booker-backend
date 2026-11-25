@@ -24,7 +24,6 @@ public record PublicListingResponse(
         String address,
         String place,
         String municipality,
-        String district,
         BigDecimal latitude,
         BigDecimal longitude,
         CancellationPolicy cancellationPolicy,

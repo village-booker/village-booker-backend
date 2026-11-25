@@ -1,5 +1,6 @@
 package com.villagebooker.repo.listing;
 
+import java.util.List;
 import com.villagebooker.enums.listing.ListingStatus;
 import com.villagebooker.model.Listing;
 import jakarta.persistence.LockModeType;
@@ -13,7 +14,6 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Optional;
 
-// JpaSpecificationExecutor: public search with optional filters (district, type, guests, price, dates)
 public interface ListingRepo extends JpaRepository<Listing, Long>, JpaSpecificationExecutor<Listing> {
 
     // serializes booking creation and unavailable-period changes for one listing (spec 5.0)
@@ -26,4 +26,8 @@ public interface ListingRepo extends JpaRepository<Listing, Long>, JpaSpecificat
     Page<Listing> findByOwnerIdAndStatusNot(Long ownerId, ListingStatus status, Pageable pageable);
 
     long countByOwnerIdAndStatusNot(Long ownerId, ListingStatus status);
+
+    @Query("select l.id from Listing l where l.owner.id = :ownerId"
+            + " and l.status <> com.villagebooker.enums.listing.ListingStatus.DELETED order by l.id")
+    List<Long> findIdsByOwnerIdNotDeleted(@Param("ownerId") Long ownerId);
 }

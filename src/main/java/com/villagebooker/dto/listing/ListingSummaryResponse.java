@@ -15,7 +15,6 @@ public record ListingSummaryResponse(
         ListingStatus status,
         String name,
         String place,
-        String district,
         Integer minGuests,
         Integer maxGuests,
         BigDecimal price,
@@ -39,7 +38,7 @@ public record ListingSummaryResponse(
             default -> throw new IllegalStateException("Unknown listing type: " + listing.getClass());
         }
         return new ListingSummaryResponse(listing.getId(), type, listing.getStatus(), listing.getName(),
-                listing.getPlace(), listing.getDistrict(), listing.getMinGuests(), listing.getMaxGuests(),
+                listing.getPlace(), listing.getMinGuests(), listing.getMaxGuests(),
                 price, listing.getRating(), listing.getReviewCount(), mainImageUrl);
     }
 }

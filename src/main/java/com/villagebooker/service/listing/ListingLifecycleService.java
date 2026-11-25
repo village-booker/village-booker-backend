@@ -79,15 +79,24 @@ public class ListingLifecycleService {
                             + " upcoming bookings; pause it and delete it once they are over.",
                     Map.of("activeBookings", upcoming.size(), "bookingIds", upcoming.stream().map(Booking::getId).toList()));
         }
+        close(listing, ownerId, null);
+    }
+
+    public void closeForDeletedAccount(Listing listing, Long deletedBy, String reason) {
+        close(listing, deletedBy, reason);
+    }
+
+    private void close(Listing listing, Long changedBy, String reason) {
         if (listing instanceof Tour) {
             for (TourDate date : tourDateRepo.findByTourIdAndStartDateGreaterThanEqualOrderByStartDate(
-                    listingId, today.plusDays(1))) {
+                    listing.getId(), AppTime.today(clock).plusDays(1))) {
                 if (UPCOMING_DATE.contains(date.getStatus())) {
                     date.setStatus(TourDateStatus.CANCELLED);
                 }
             }
         }
-        changeStatus(listing, ListingStatus.DELETED, ownerId);
+        historyWriter.statusChanged(listing, listing.getStatus(), ListingStatus.DELETED, changedBy, reason);
+        listing.setStatus(ListingStatus.DELETED);
     }
 
     private Listing lockOwn(Long ownerId, Long listingId) {

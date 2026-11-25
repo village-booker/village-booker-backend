@@ -14,11 +14,12 @@ public record AdminUserSummaryResponse(
         Role role,
         Instant createdAt,
         // null = not blocked
-        Instant blockedAt
+        Instant blockedAt,
+        Instant deletedAt
 ) {
 
     public static AdminUserSummaryResponse from(User user) {
         return new AdminUserSummaryResponse(user.getId(), user.getEmail(), user.getFirstName(), user.getLastName(),
-                user.getImageUrl(), user.getRole(), user.getCreatedAt(), user.getBlockedAt());
+                user.getImageUrl(), user.getRole(), user.getCreatedAt(), user.getBlockedAt(), user.getDeletedAt());
     }
 }

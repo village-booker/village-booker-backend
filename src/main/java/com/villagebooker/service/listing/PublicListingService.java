@@ -111,7 +111,7 @@ public class PublicListingService {
         return new PublicListingResponse(
                 full.id(), full.type(), bookable(listing), full.name(), full.description(),
                 full.minGuests(), full.maxGuests(), full.address(), full.place(),
-                full.municipality(), full.district(), full.latitude(), full.longitude(), full.cancellationPolicy(),
+                full.municipality(), full.latitude(), full.longitude(), full.cancellationPolicy(),
                 full.paymentMethod(), full.depositPercentage(), full.freeCancellationDays(), full.refundPercentage(),
                 full.rating(), full.reviewCount(), full.accommodation(), full.tour(),
                 full.images().stream().filter(i -> i.status() == ImageStatus.APPROVED).toList(),
@@ -223,7 +223,7 @@ public class PublicListingService {
             default -> throw new IllegalStateException("Unknown listing type: " + listing.getClass());
         }
         return new ListingCardResponse(listing.getId(), type, listing.getName(), listing.getPlace(),
-                listing.getMunicipality(), listing.getDistrict(), listing.getMinGuests(), listing.getMaxGuests(),
+                listing.getMunicipality(), listing.getMinGuests(), listing.getMaxGuests(),
                 price, total, listing.getRating(), listing.getReviewCount(), mainImageUrl);
     }
 

@@ -106,7 +106,6 @@ final class ListingRequests {
         listing.setAddress(blankToNull(request.address()));
         listing.setPlace(request.place().trim());
         listing.setMunicipality(request.municipality().trim());
-        listing.setDistrict(request.district().trim());
         listing.setLatitude(request.latitude());
         listing.setLongitude(request.longitude());
         listing.setCancellationPolicy(request.cancellationPolicy());

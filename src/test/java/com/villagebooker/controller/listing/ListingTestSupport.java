@@ -105,7 +105,7 @@ public record ListingTestSupport(MockMvc mvc, UserRepo userRepo, JwtService jwtS
     public static String tourJson() {
         return """
                 {"name": "Rafting Drinom", "minGuests": 2, "maxGuests": 12,
-                 "place": "Perućac", "municipality": "Bajina Bašta", "district": "Zlatiborski",
+                 "place": "Perućac", "municipality": "Bajina Bašta",
                  "latitude": 43.957300, "longitude": 19.430100,
                  "cancellationPolicy": "NON_REFUNDABLE", "paymentMethod": "ON_SITE",
                  "durationDays": 2, "difficulty": "MODERATE", "pricePerPerson": 3500}
@@ -115,7 +115,7 @@ public record ListingTestSupport(MockMvc mvc, UserRepo userRepo, JwtService jwtS
     public static String accommodationJson() {
         return """
                 {"name": "Brvnara na Tari", "minGuests": 1, "maxGuests": 4,
-                 "place": "Mitrovac", "municipality": "Bajina Bašta", "district": "Zlatiborski",
+                 "place": "Mitrovac", "municipality": "Bajina Bašta",
                  "latitude": 43.927351, "longitude": 19.431528,
                  "cancellationPolicy": "NON_REFUNDABLE", "paymentMethod": "ON_SITE",
                  "basePricePerNight": 5000, "baseGuests": 2, "extraGuestPrice": 1000,

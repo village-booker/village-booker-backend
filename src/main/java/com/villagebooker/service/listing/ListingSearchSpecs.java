@@ -46,11 +46,7 @@ final class ListingSearchSpecs {
                 where.add(cb.or(
                         cb.like(cb.lower(root.<String>get("name")), like, '\\'),
                         cb.like(cb.lower(root.<String>get("place")), like, '\\'),
-                        cb.like(cb.lower(root.<String>get("municipality")), like, '\\'),
-                        cb.like(cb.lower(root.<String>get("district")), like, '\\')));
-            }
-            if (hasText(r.district())) {
-                where.add(cb.equal(cb.lower(root.<String>get("district")), r.district().trim().toLowerCase(Locale.ROOT)));
+                        cb.like(cb.lower(root.<String>get("municipality")), like, '\\')));
             }
             if (r.guests() != null) {
                 where.add(cb.ge(root.<Integer>get("maxGuests"), r.guests()));

@@ -32,4 +32,8 @@ public interface FavoriteRepo extends JpaRepository<Favorite, Long> {
     int insertIfAbsent(@Param("userId") Long userId, @Param("listingId") Long listingId, @Param("now") Instant now);
 
     long deleteByUserIdAndListingId(Long userId, Long listingId);
+
+    @Modifying(flushAutomatically = true)
+    @Query("delete from Favorite f where f.user.id = :userId")
+    int deleteAllByUserId(@Param("userId") Long userId);
 }
