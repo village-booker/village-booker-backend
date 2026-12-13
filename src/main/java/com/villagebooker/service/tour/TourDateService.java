@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
 
@@ -46,7 +47,7 @@ public class TourDateService {
 
     @Transactional
     public TourDateResponse create(Long ownerId, Long tourId, TourDateRequest request) {
-        // lock order Listing -> TourDate (spec 5); also serializes the "same start date" check
+        // lock order Listing -> TourDate (spec 5); also serializes the "same start date and time" check
         Tour tour = lockOwnTour(ownerId, tourId);
         OwnerListingService.checkNotRemoved(tour);
 
@@ -59,14 +60,17 @@ public class TourDateService {
             throw new BadRequestException(ErrorCode.TOUR_DATE_DEADLINE_PASSED,
                     "The deadline for the minimum number of guests has already passed.");
         }
-        if (tourDateRepo.existsByTourIdAndStartDateAndStatusNot(tourId, start, TourDateStatus.CANCELLED)) {
+        LocalTime time = request.startTime();
+        if (tourDateRepo.existsByTourIdAndStartDateAndStartTimeAndStatusNot(tourId, start, time, TourDateStatus.CANCELLED)) {
             throw new ConflictException(ErrorCode.TOUR_DATE_ALREADY_EXISTS,
-                    "The tour already has a date starting on " + start + ".", Map.of("startDate", start.toString()));
+                    "The tour already has a date starting on " + start + " at " + time + ".",
+                    Map.of("startDate", start.toString(), "startTime", time.toString()));
         }
 
         TourDate date = new TourDate();
         date.setTour(tour);
         date.setStartDate(start);
+        date.setStartTime(time);
         date.setEndDate(start.plusDays(tour.getDurationDays() - 1));
         date.setMinGuestsDeadline(deadline);
         return TourDateResponse.from(tourDateRepo.save(date));
@@ -78,7 +82,7 @@ public class TourDateService {
                 .filter(l -> l.getStatus() != ListingStatus.DELETED)
                 .orElseThrow(() -> OwnerListingService.listingNotFound(tourId));
         OwnerListingService.checkOwner(listing, ownerId);
-        return tourDateRepo.findByTourIdAndStartDateGreaterThanEqualOrderByStartDate(tourId, AppTime.today(clock))
+        return tourDateRepo.findByTourIdAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(tourId, AppTime.today(clock))
                 .stream().map(TourDateResponse::from).toList();
     }
 

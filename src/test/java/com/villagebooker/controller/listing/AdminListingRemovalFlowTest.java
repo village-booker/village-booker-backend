@@ -183,7 +183,7 @@ class AdminListingRemovalFlowTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("LISTING_REMOVED"));
         asOwner(post(OWNER + "/tours/" + tour + "/dates").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"startDate\": \"%s\", \"minGuestsDeadlineDaysBefore\": 2}".formatted(d)))
+                .content("{\"startDate\": \"%s\", \"startTime\": \"09:00\", \"minGuestsDeadlineDaysBefore\": 2}".formatted(d)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("LISTING_REMOVED"));
         asOwner(post(OWNER + "/accommodations/" + cabin + "/change-requests").contentType(MediaType.APPLICATION_JSON)

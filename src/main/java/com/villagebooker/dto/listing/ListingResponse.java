@@ -59,6 +59,7 @@ public record ListingResponse(
 
     public record TourDetails(
             Integer durationDays,
+            Integer durationHours,
             TourDifficulty difficulty,
             BigDecimal pricePerPerson
     ) {
@@ -76,7 +77,7 @@ public record ListingResponse(
             }
             case Tour t -> {
                 type = ListingType.TOUR;
-                tour = new TourDetails(t.getDurationDays(), t.getDifficulty(), t.getPricePerPerson());
+                tour = new TourDetails(t.getDurationDays(), t.getDurationHours(), t.getDifficulty(), t.getPricePerPerson());
             }
             default -> throw new IllegalStateException("Unknown listing type: " + listing.getClass());
         }

@@ -115,6 +115,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 - `ListingStatusHistory` beleži samo promene statusa (`oldStatus`, `newStatus`, `changedBy`, `reason`) preko `ListingStatusHistoryWriter`; sadržaj izmena je u `ListingChangeRequest`. Izmene `PENDING` oglasa se ne beleže.
 - Request-ovi za smeštaj i turu (`AccommodationRequest`, `TourRequest`) su ravni JSON objekti i implementiraju zajednički interfejs `ListingRequest`, pa se zajednička pravila proveravaju jednom (`OwnerListingService.checkCommonRules`).
 - Pravila koja važe za sve oglase: `minGuests <= maxGuests`; smeštaj još `minGuests <= baseGuests <= maxGuests`. Otkazivanje: `FREE` traži `freeCancellationDays` i ne sme imati `refundPercentage`; `PARTIAL` traži `refundPercentage`, a `freeCancellationDays` je opcion; `NON_REFUNDABLE` nema ni jedno ni drugo. Kapara (`depositPercentage > 0`) nije dozvoljena uz `ON_SITE`.
+- Trajanje ture: `durationDays` (1..60) uvek; jednodnevna tura (`durationDays = 1`) mora imati i `durationHours` (1..24, inače 400 `TOUR_DURATION_HOURS_REQUIRED`), višednevna ga ne sme imati (400 `TOUR_DURATION_HOURS_NOT_ALLOWED`) i meri se samo u danima. Isto važi za zahtev za izmenu; u bazi `CHECK` `chk_tour_duration_hours`.
 - `ListingResponse` ima `accommodation` ili `tour` (tačno jedno popunjeno, prema `type`). `ListingSummaryResponse.price` je cena noćenja (smeštaj) ili cena po osobi (tura).
 
 ## Karakteristike, slike, termini tura
@@ -124,7 +125,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 - Upload traje sekundama, pa ide van transakcije (`ListingImageService` sa `TransactionTemplate`): kratka transakcija za proveru, upload, kratka transakcija sa lockom oglasa za upis. Ako upis ne uspe, fajl se briše iz skladišta; fajl se briše iz skladišta tek posle brisanja reda.
 - Karakteristike i slike domaćin menja direktno u svakom statusu, bez zahteva za izmenu (karakteristike su iz admin kataloga). Zahtevi za izmenu važe samo za polja iz `ListingFields`.
 - Pregled slika (`ListingImage.status`, enum `ImageStatus`): gosti vide samo `APPROVED` slike. Slika dodata javnom oglasu (`APPROVED`, `PAUSED_BY_OWNER`) je `PENDING` dok je admin ne pregleda (`/api/admin/images`: `GET ?status=PENDING`, `POST /{id}/approve`, `POST /{id}/reject` sa `reason`); slike oglasa koji još nije javan su odmah `APPROVED`, jer ih admin vidi pri pregledu samog oglasa. Odbijena slika se briše iz skladišta, a red ostaje (`REJECTED` + `rejectionReason`) da domaćin vidi razlog; ne računa se u limit od 15 i nije deo redosleda (ide na kraj), domaćin je briše iz liste. Admin može i da obriše bilo koju sliku (`DELETE /api/admin/listings/{id}/images/{imageId}`).
-- Termini ture (`/api/owner/listings/tours/{tourId}/dates`): `POST` sa `startDate` i `minGuestsDeadlineDaysBefore` (0..30), `GET` (budući termini), `DELETE /{dateId}`. `endDate = startDate + durationDays - 1`; `minGuestsDeadline` = ponoć (Europe/Belgrade) na početku dana `startDate - minGuestsDeadlineDaysBefore`. Termin počinje najranije sutra, rok mora biti u budućnosti, jedna tura nema dva neotkazana termina sa istim početkom. Brisanje samo bez gostiju (`bookedCount > 0` -> 409 `TOUR_DATE_HAS_BOOKINGS`); ako termin ima stare (otkazane/istekle) rezervacije, ne briše se nego postaje `CANCELLED`.
+- Termini ture (`/api/owner/listings/tours/{tourId}/dates`): `POST` sa `startDate`, `startTime` (`LocalTime`, lokalno vreme polaska, `HH:mm`) i `minGuestsDeadlineDaysBefore` (0..30), `GET` (budući termini, po `startDate` pa `startTime`), `DELETE /{dateId}`. `endDate = startDate + durationDays - 1` (jednodnevna tura: `endDate = startDate`, kraj u satima je `startTime + durationHours` i ne čuva se); `minGuestsDeadline` = ponoć (Europe/Belgrade) na početku dana `startDate - minGuestsDeadlineDaysBefore`. Termin počinje najranije sutra, rok mora biti u budućnosti, jedna tura sme imati više termina istog dana (npr. 9:00 i 14:00), ali ne dva neotkazana sa istim `startDate` i `startTime` (409 `TOUR_DATE_ALREADY_EXISTS`). Termini istog dana se ne proveravaju na preklapanje: domaćin sam pazi da li stiže (npr. dve grupe sa dva vodiča). Postojeća baza: `start_time` je `NOT NULL`, pa pre pokretanja (ddl-auto ne dodaje NOT NULL kolonu u tabelu sa redovima) ide `ALTER TABLE tour_date ADD COLUMN start_time time; UPDATE tour_date SET start_time = '09:00'; ALTER TABLE tour_date ALTER COLUMN start_time SET NOT NULL;` (kasnije Flyway migracija). Brisanje samo bez gostiju (`bookedCount > 0` -> 409 `TOUR_DATE_HAS_BOOKINGS`); ako termin ima stare (otkazane/istekle) rezervacije, ne briše se nego postaje `CANCELLED`.
 
 ## Nedostupni periodi
 
@@ -200,9 +201,67 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
 
 Spoljne stvari i integracije rade se na kraju, kad je sav ostali posao gotov: domen za mejlove (Resend radi, ali bez domena samo na adresu naloga), pravi provajder plaćanja, Flyway sa ShedLock-om, deploy. Do tada ide samo ono što radi bez spoljnog servisa (Cloudinary i Resend su već uvedeni). Kad je sledeći korak iz spec-a integracija, preskače se i radi se prvi sledeći koji nije.
 
+## Za doradu: pretraga (stranica rezultata u dizajnu)
+
+Dizajn stranice rezultata pretrage traži filtere koje `GET /api/listings` još nema. Polje „Gde“ sa početne ide u `q`, „Sve ponude“ je pretraga bez parametara. Kad se nešto od ovoga uradi, prebaciti opis u sekciju „Pretraga i prikaz za goste“ i obrisati stavku odavde.
+
+- **Cena bez `type`** (prekidač „Sve“): `minPrice` / `maxPrice` i `PRICE_ASC` / `PRICE_DESC` moraju raditi i kad `type` nije zadat, umesto 400 `PRICE_FILTER_NEEDS_TYPE`. Treba odlučiti šta se poredi (predlog: cena noćenja za smeštaj, cena po osobi za turu, kao `price` na kartici) i dati sortiranju zajedničko polje cene preko `Listing` (npr. `coalesce` podupita iz `Accommodation` / `Tour` ili denormalizovana kolona na `listing`).
+- **Vrsta smeštaja** (cela kuća, soba, apartman, vikendica, brvnara; tačna lista po dogovoru): novo polje na `Accommodation` (enum), u `AccommodationRequest`, `ListingResponse.AccommodationDetails` i `ListingCardResponse`; filter kao lista vrsta (oglas odgovara ako je bilo koja od izabranih).
+- **Kategorija ture / „Šta vas zanima“** (rafting, planinarenje, berba, jahanje...): danas ne postoji. Predlog: katalog kao `Feature` (admin ga vodi, naziv na srpskom i engleskom) vezan za `Tour`, filter kao lista id-jeva (bilo koja od izabranih).
+- **Minimalna ocena** (npr. 3+, 4+, 4,5+): filter po `Listing.rating`; oglasi bez ocene ne prolaze kad je filter zadat.
+- **Težina ture**: filter po `Tour.difficulty` (polje postoji), lista vrednosti `TourDifficulty`.
+- **Trajanje ture**: filter od–do po `Tour.durationDays` (polje postoji), u danima.
+- Odlučiti šta se radi kad filter jednog tipa (vrsta smeštaja, težina, trajanje, kategorija ture) stigne bez `type` ili uz drugi tip: ignorisati ga za drugi tip ili vratiti 400.
+- Pogodnosti na stranici rezultata dolaze iz `GET /api/features`, koji je zajednički za smeštaj i ture. Ako treba da gost vidi samo pogodnosti koje imaju smisla za izabrani tip, katalogu treba oznaka tipa.
+
+## Za doradu: stranica "Moje rezervacije" (gost, u dizajnu)
+
+Dizajn ima tabove Predstojeće / Prošle / Otkazane i karticu sa slikom, mestom i domaćinom. `GET /api/bookings` za to još nema dovoljno:
+- **Filter po grupi**: `?scope=UPCOMING|PAST|CANCELLED` (UPCOMING = `BookingStatus.ACTIVE`, sortirano po `startDate` rastuće; PAST = `COMPLETED`, najnovije prvo; CANCELLED = `REJECTED`, `EXPIRED`, svi `CANCELLED_*`, po `cancelledAt` / `expiresAt` opadajuće) i broj po grupi za brojače na tabovima (npr. `GET /api/bookings/counts`).
+- **Podaci za karticu** u `BookingResponse`: glavna slika oglasa (`mainImageUrl`, preko `MainImages`), `place` / `municipality` i ime domaćina (bez kontakta).
+- **Recenzija na kartici prošle rezervacije**: da li je gost već ocenio (`reviewRating` ili `hasReview`) i do kada sme (`lastReviewDay`, isto kao `ReviewService.lastReviewDay`), da se dugme "Napiši recenziju" prikaže samo dok važi.
+- **Povraćaj na kartici otkazane rezervacije**: koliko je vraćeno (zbir `refundAmount` sa uplata), da gost ne mora da otvara detalj.
+
+## Za doradu: panel domaćina (u dizajnu)
+
+Dizajn ima tri stranice domaćina: "Rezervacije gostiju", "Moji oglasi" i "Kalendar". Rute za radnje uglavnom postoje; fale filteri i podaci da frontend ne bi zvao detalj za svaku stavku.
+
+"Rezervacije gostiju" (`/api/owner/bookings`, tabovi Zahtevi / Predstojeće / Prošle / Otkazane):
+- **Filter po grupi**: `?status=` prima jedan status, a tab Otkazane ima šest (`REJECTED`, `EXPIRED`, svi `CANCELLED_*`). Dodati `?scope=REQUESTS|UPCOMING|PAST|CANCELLED` (REQUESTS = `AWAITING_OWNER_APPROVAL` po `expiresAt` rastuće; UPCOMING = `AWAITING_PAYMENT` + `CONFIRMED` po `startDate`; PAST = `COMPLETED`; CANCELLED = ostalo po `cancelledAt` / `expiresAt` opadajuće) i brojače po grupi (uz isti `?listingId=`).
+- **Recenzija na kartici prošle rezervacije**: ocena, komentar i odgovor domaćina (ili `reviewId`), da se dugme "Odgovori na recenziju" prikaže bez posebnog poziva na `/api/owner/reviews`.
+- **Slika oglasa** na kartici (`mainImageUrl`), kao i kod gosta.
+
+"Moji oglasi" (`GET /api/owner/listings`, `ListingSummaryResponse`): kartica u dizajnu prikazuje i
+- broj zahteva koji čekaju odgovor (`AWAITING_OWNER_APPROVAL`) i broj aktivnih rezervacija (`BookingStatus.ACTIVE`),
+- sledećeg gosta (najraniji budući `startDate` potvrđene rezervacije),
+- da li zahtev za izmenu čeka admina (`ListingChangeRequest` `PENDING`) i koliko slika čeka pregled (`ImageStatus.PENDING`),
+- `rejectionReason` / `removalReason` za odbijen ili uklonjen oglas (sada samo na detalju).
+Gore su i brojke: aktivni oglasi, zahtevi koji čekaju (zbir), prosečna ocena; mogu da se izračunaju iz liste kad ona ima polja iznad.
+
+"Kalendar" (jedan mesec, red po oglasu): delovi postoje (`/unavailable-periods` sa `reason`, rezervacije po `listingId`, termini ture sa `bookedCount` / `freePlaces`), ali frontend bi zvao tri rute po oglasu.
+- **Jedna ruta za period**, npr. `GET /api/owner/calendar?from=&to=`: po oglasu (id, naziv, tip, status) aktivne rezervacije (id, ime gosta, `startDate`/`endDate`, status), blokade (id, period, `reason`) i termini ture (id, datum, `bookedCount`, `maxGuests`, status).
+- Ili bar filter rezervacija domaćina po datumu (`?from=&to=`, preklapanje sa periodom).
+- **Prijave za termin ture** ("Pogledaj prijave"): filter rezervacija domaćina po `tourDateId`.
+
+**Poruke gost-domaćin ne postoje.** Dizajn ima "Pošalji poruku gostu" (i obrnuto bi trebalo). Do odluke tima frontend nudi samo email i telefon iz `OwnerBookingResponse.Guest` (gost kontakt domaćina sada ne dobija). Ako se uvode poruke: nit po rezervaciji, obaveštenje mejlom (outbox), bez slanja kontakt podataka pre potvrde.
+
 ## Otvorene odluke (ne implementirati bez dogovora tima)
 
 Naziv kapara ili avans, online plaćanje i provajder, plan i provizija domaćina, verifikacija telefona. Trenutno stanje je u planskom dokumentu.
+
+Provizija platforme (odluka tima): za sada 10 % od svake rezervacije, isto za smeštaj i ture, dok je ne povećamo. Za poređenje: Booking.com obično 10–25 % (prosek oko 15 %), Airbnb 15,5 % za smeštaj i 20 % za doživljaje. Predlog uz to: provizija se uvek naplaćuje unapred kao kapara, da domaćin ne duguje platformi posle boravka.
+
+Kapara (odluka tima, formula još nije određena): domaćin više neće sam birati kaparu po oglasu. Iznos kapare računa platforma po formuli koju tek treba da smislimo (polazna ideja iz dizajna: kapara = procenat provizije, npr. 10 %, pa gost online plaća tačno proviziju, a ostatak domaćinu na licu mesta, i za takvu rezervaciju niko nikome ne duguje). Posledice kad se formula odredi:
+- `depositPercentage` izlazi iz `AccommodationRequest` / `TourRequest` i forme domaćina; vrednost se računa u servisu i i dalje se kopira na `Booking` pri kreiranju (snimak uslova ostaje).
+- Preispitati pravilo "kapara nije dozvoljena uz `ON_SITE`" i da li `PaymentMethod` domaćin i dalje bira.
+- Odlučiti ko zadržava kaparu kad gost otkaže posle roka za besplatno otkazivanje (platforma kao proviziju, domaćin ili podela).
+- Finansije domaćina (dizajn "Finansije"): provizija od svake naplate, saldo = naplaćeno preko platforme minus provizija (plus: platforma duguje domaćinu, minus: domaćin duguje platformi za goste koji su sve platili kešom). Za to backend nema ništa: procenat provizije, beleženje keš naplate na licu mesta, obračun po periodu i izmirenje.
+
+Model cene smeštaja (treba razmisliti pre frontenda za oglas i rezervaciju): sada je cena `basePricePerNight` za do `baseGuests` gostiju, plus `extraGuestPrice` po noći za svakog gosta preko toga (`ListingPrices`). Pitanje je da li to zadržavamo ili prelazimo na nešto jednostavnije za goste i domaćine. Opcije:
+- Zadržati osnovnu cenu + doplatu po gostu (kao Airbnb). Pošteno za cele kuće, ali gost vidi jednu cenu u pretrazi, a plaća drugu ako ih je više; zato bi pretraga i kartica uvek morale da prikazuju cenu za izabrani broj gostiju (`totalPrice` / cena po noći za `guests`).
+- Cena po osobi po noći (uobičajeno u seoskom turizmu, npr. "noćenje sa doručkom po osobi"). Jasno za sobe i pansion, ali loše za celu kuću (dvoje plaća mnogo manje od šestoro za isti prostor).
+- Jedna fiksna cena po noći za ceo smeštaj, bez doplate. Najjednostavnije, ali domaćin gubi kad dođe najviše gostiju.
+Predlog: zadržati sadašnji model (osnovna cena + doplata), a domaćinu u formi dozvoliti da doplatu ostavi na 0 (tada je to fiksna cena). Opciono kasnije dodati način naplate po oglasu (`CELA_JEDINICA` / `PO_OSOBI`) za sobe i pansione. Na frontendu cenu uvek prikazivati za broj gostiju iz pretrage, nikad samo osnovnu.
 
 
 ## Git

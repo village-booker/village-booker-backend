@@ -88,7 +88,7 @@ public class ListingLifecycleService {
 
     private void close(Listing listing, Long changedBy, String reason) {
         if (listing instanceof Tour) {
-            for (TourDate date : tourDateRepo.findByTourIdAndStartDateGreaterThanEqualOrderByStartDate(
+            for (TourDate date : tourDateRepo.findByTourIdAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
                     listing.getId(), AppTime.today(clock).plusDays(1))) {
                 if (UPCOMING_DATE.contains(date.getStatus())) {
                     date.setStatus(TourDateStatus.CANCELLED);

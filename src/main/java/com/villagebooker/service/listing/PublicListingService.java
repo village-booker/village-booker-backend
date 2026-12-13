@@ -101,7 +101,7 @@ public class PublicListingService {
         User host = listing.getOwner();
 
         List<TourDateResponse> dates = listing instanceof Tour
-                ? tourDateRepo.findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDate(
+                ? tourDateRepo.findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
                                 listingId, BOOKABLE_DATE, AppTime.today(clock).plusDays(1)).stream()
                         .map(TourDateResponse::from)
                         .filter(d -> d.freePlaces() > 0)

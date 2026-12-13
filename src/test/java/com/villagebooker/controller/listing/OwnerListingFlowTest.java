@@ -157,6 +157,26 @@ class OwnerListingFlowTest {
     }
 
     @Test
+    void oneDayTourNeedsHoursAndLongerTourMustNotHaveThem() throws Exception {
+        String token = ownerToken();
+        String oneDay = tourJson().replace("\"durationDays\": 2", "\"durationDays\": 1");
+
+        create(token, "/tours", oneDay)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TOUR_DURATION_HOURS_REQUIRED"));
+
+        create(token, "/tours", tourJson().replace("\"durationDays\": 2", "\"durationDays\": 2, \"durationHours\": 3"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TOUR_DURATION_HOURS_NOT_ALLOWED"));
+
+        Long id = idOf(create(token, "/tours", oneDay.replace("\"durationDays\": 1", "\"durationDays\": 1, \"durationHours\": 3"))
+                .andExpect(status().isCreated()));
+        mvc.perform(get(BASE + "/" + id).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(jsonPath("$.tour.durationDays").value(1))
+                .andExpect(jsonPath("$.tour.durationHours").value(3));
+    }
+
+    @Test
     void ownerReadsOwnListingButNotSomeoneElses() throws Exception {
         String token = ownerToken();
         Long id = idOf(create(token, "/tours", tourJson()));

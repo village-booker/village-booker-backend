@@ -56,6 +56,7 @@ final class ListingFields {
             accommodation("roomCount", Accommodation::getRoomCount, (a, v) -> a.setRoomCount(toInt(v))),
 
             tour("durationDays", Tour::getDurationDays, (t, v) -> t.setDurationDays(toInt(v))),
+            tour("durationHours", Tour::getDurationHours, (t, v) -> t.setDurationHours(toInt(v))),
             tour("difficulty", Tour::getDifficulty, (t, v) -> t.setDifficulty(v == null ? null : TourDifficulty.valueOf(v))),
             tour("pricePerPerson", Tour::getPricePerPerson, (t, v) -> t.setPricePerPerson(toDecimal(v)))
     );

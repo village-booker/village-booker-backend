@@ -23,6 +23,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 
 import static com.villagebooker.controller.listing.ListingTestSupport.OWNER;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -70,6 +71,7 @@ class TourDateFlowTest {
         createDate(owner, tourId, start, 3)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.startDate").value(start.toString()))
+                .andExpect(jsonPath("$.startTime").value(startsWith("09:00")))
                 .andExpect(jsonPath("$.endDate").value(start.plusDays(1).toString()))
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.bookedCount").value(0))
@@ -82,15 +84,22 @@ class TourDateFlowTest {
     }
 
     @Test
-    void sameStartDateTwiceReturns409() throws Exception {
+    void severalTimesOnOneDayButNotTheSameTimeTwice() throws Exception {
         String owner = support.ownerToken();
         Long tourId = support.createTour(owner);
         LocalDate start = today().plusDays(20);
-        createDate(owner, tourId, start, 2).andExpect(status().isCreated());
+        createDate(owner, tourId, start, "09:00", 2).andExpect(status().isCreated());
+        createDate(owner, tourId, start, "14:30", 2).andExpect(status().isCreated());
 
-        createDate(owner, tourId, start, 5)
+        createDate(owner, tourId, start, "09:00", 5)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("TOUR_DATE_ALREADY_EXISTS"));
+
+        mvc.perform(get(dates(tourId)).header(HttpHeaders.AUTHORIZATION, "Bearer " + owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].startTime").value(startsWith("09:00")))
+                .andExpect(jsonPath("$[1].startTime").value(startsWith("14:30")));
     }
 
     @Test
@@ -154,10 +163,16 @@ class TourDateFlowTest {
     }
 
     private ResultActions createDate(String token, Long tourId, LocalDate start, int daysBefore) throws Exception {
+        return createDate(token, tourId, start, "09:00", daysBefore);
+    }
+
+    private ResultActions createDate(String token, Long tourId, LocalDate start, String time, int daysBefore)
+            throws Exception {
         return mvc.perform(post(dates(tourId))
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"startDate\": \"%s\", \"minGuestsDeadlineDaysBefore\": %d}".formatted(start, daysBefore)));
+                .content("{\"startDate\": \"%s\", \"startTime\": \"%s\", \"minGuestsDeadlineDaysBefore\": %d}"
+                        .formatted(start, time, daysBefore)));
     }
 
     private ResultActions deleteDate(String token, Long tourId, Long dateId) throws Exception {

@@ -258,7 +258,7 @@ class PublicListingFlowTest {
         mvc.perform(post(OWNER + "/tours/" + tourId + "/dates")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"startDate\": \"%s\", \"minGuestsDeadlineDaysBefore\": 2}".formatted(start)))
+                        .content("{\"startDate\": \"%s\", \"startTime\": \"09:00\", \"minGuestsDeadlineDaysBefore\": 2}".formatted(start)))
                 .andExpect(status().isCreated());
     }
 

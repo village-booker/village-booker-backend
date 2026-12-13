@@ -31,6 +31,14 @@ final class ListingRequests {
 
     static void check(TourRequest request) {
         checkCommon(request);
+        if (request.durationDays() == 1 && request.durationHours() == null) {
+            throw new BadRequestException(ErrorCode.TOUR_DURATION_HOURS_REQUIRED,
+                    "A one-day tour needs durationHours.");
+        }
+        if (request.durationDays() > 1 && request.durationHours() != null) {
+            throw new BadRequestException(ErrorCode.TOUR_DURATION_HOURS_NOT_ALLOWED,
+                    "durationHours is only used for a one-day tour.");
+        }
     }
 
     static void copy(AccommodationRequest request, Accommodation accommodation) {
@@ -46,6 +54,7 @@ final class ListingRequests {
     static void copy(TourRequest request, Tour tour) {
         copyCommon(request, tour);
         tour.setDurationDays(request.durationDays());
+        tour.setDurationHours(request.durationHours());
         tour.setDifficulty(request.difficulty());
         tour.setPricePerPerson(request.pricePerPerson());
     }

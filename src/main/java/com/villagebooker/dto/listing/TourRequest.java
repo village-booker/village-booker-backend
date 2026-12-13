@@ -32,6 +32,7 @@ public record TourRequest(
         @Min(0) @Max(365) Integer freeCancellationDays,
         @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal refundPercentage,
         @NotNull @Min(1) @Max(60) Integer durationDays,
+        @Min(1) @Max(24) Integer durationHours,
         @NotNull TourDifficulty difficulty,
         @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal pricePerPerson
 ) implements ListingRequest {
