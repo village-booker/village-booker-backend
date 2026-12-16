@@ -9,6 +9,7 @@ import com.villagebooker.model.Booking;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 
 // closed interval [startDate, endDate]; departureDate = endDate + 1 for accommodation (last night + 1), null for a tour
 public record BookingResponse(
@@ -21,6 +22,9 @@ public record BookingResponse(
         LocalDate startDate,
         LocalDate endDate,
         LocalDate departureDate,
+        // tour only: departure time on startDate; endTime only for a one-day tour (startTime + durationHours)
+        LocalTime startTime,
+        LocalTime endTime,
         Integer guestCount,
         BigDecimal totalPrice,
         BigDecimal amountDue,
@@ -43,6 +47,7 @@ public record BookingResponse(
                 tour ? ListingType.TOUR : ListingType.ACCOMMODATION, booking.getListing().getName(),
                 tour ? booking.getTourDate().getId() : null,
                 booking.getStartDate(), booking.getEndDate(), tour ? null : booking.getEndDate().plusDays(1),
+                tour ? booking.getTourDate().getStartTime() : null, tour ? booking.getTourDate().getEndTime() : null,
                 booking.getGuestCount(), booking.getTotalPrice(), booking.getAmountDue(),
                 booking.getCancellationPolicy(), booking.getFreeCancellationUntil(), booking.getRefundPercentage(),
                 booking.getDepositPercentage(), booking.getDepositAmount(), booking.getPaymentMethod(), booking.getNote(),

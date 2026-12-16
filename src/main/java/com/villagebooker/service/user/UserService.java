@@ -84,13 +84,19 @@ public class UserService {
     }
 
     // No @Transactional here and in updateBankAccount on purpose: BCrypt must not hold a pooled connection (see
-    // AuthService). Tokens issued before the change stay valid until they expire, the filter does not go to the DB.
-    public void changePassword(Long userId, ChangePasswordRequest request) {
+    // AuthService). Every token issued before the change stops working (User.tokenVersion), on all devices;
+    // this one gets a new token back.
+    public AuthResponse changePassword(Long userId, ChangePasswordRequest request) {
         User user = findUser(userId);
         checkCurrentPassword(user, request.currentPassword());
         AuthService.checkPasswordLength(request.newPassword());
         String hash = passwordEncoder.encode(request.newPassword());
-        tx.executeWithoutResult(status -> findUser(userId).setPasswordHash(hash));
+        return tx.execute(status -> {
+            User saved = findUser(userId);
+            saved.setPasswordHash(hash);
+            saved.setTokenVersion(saved.getTokenVersion() + 1);
+            return AuthResponse.of(jwtService.issue(saved), saved);
+        });
     }
 
     public UserResponse updateBankAccount(Long userId, UpdateBankAccountRequest request) {

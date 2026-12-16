@@ -190,7 +190,10 @@ class FavoriteFlowTest {
 
         String tooMany = LongStream.rangeClosed(1, 101).mapToObj(Long::toString).collect(Collectors.joining(","));
         mvc.perform(get(FAVORITES + "/ids?listingIds=" + tooMany).header(HttpHeaders.AUTHORIZATION, "Bearer " + user))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors.listingIds.code").value("Size"))
+                .andExpect(jsonPath("$.errors.listingIds.params.max").value(100));
     }
 
     @Test

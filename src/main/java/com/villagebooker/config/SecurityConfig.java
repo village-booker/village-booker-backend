@@ -3,6 +3,8 @@ package com.villagebooker.config;
 import com.villagebooker.repo.user.UserRepo;
 import com.villagebooker.security.JwtAuthFilter;
 import com.villagebooker.security.JwtService;
+import com.villagebooker.security.RateLimitFilter;
+import com.villagebooker.security.RateLimiter;
 import com.villagebooker.security.SecurityProblemHandler;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -23,6 +25,8 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 
 @Configuration
@@ -33,7 +37,10 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    JwtService jwtService,
                                                    UserRepo userRepo,
-                                                   SecurityProblemHandler problemHandler) throws Exception {
+                                                   SecurityProblemHandler problemHandler,
+                                                   Clock clock,
+                                                   @Value("${app.rate-limit.enabled:true}") boolean rateLimitEnabled)
+            throws Exception {
         http
                 // stateless JWT API: no session, no cookies, so no CSRF, form login or basic auth
                 .csrf(AbstractHttpConfigurer::disable)
@@ -54,6 +61,10 @@ public class SecurityConfig {
                         .authenticationEntryPoint(problemHandler)
                         .accessDeniedHandler(problemHandler))
                 .addFilterBefore(new JwtAuthFilter(jwtService, userRepo, problemHandler), UsernamePasswordAuthenticationFilter.class);
+        if (rateLimitEnabled) {
+            http.addFilterBefore(new RateLimitFilter(new RateLimiter(clock, Duration.ofMinutes(1)), problemHandler),
+                    JwtAuthFilter.class);
+        }
 
         return http.build();
     }

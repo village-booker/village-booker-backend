@@ -9,7 +9,10 @@ import com.villagebooker.enums.booking.BookingStatus;
 import com.villagebooker.enums.listing.ListingStatus;
 import com.villagebooker.enums.notification.EmailStatus;
 import com.villagebooker.model.EmailMessage;
+import com.villagebooker.model.TourDate;
 import com.villagebooker.repo.notification.EmailMessageRepo;
+import com.villagebooker.repo.tour.TourDateRepo;
+import com.villagebooker.service.booking.BookingJobs;
 import com.villagebooker.repo.user.UserRepo;
 import com.villagebooker.security.JwtService;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +29,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -74,6 +78,12 @@ class NotificationFlowTest {
     @Autowired
     private EmailMessageRepo emailRepo;
 
+    @Autowired
+    private TourDateRepo tourDateRepo;
+
+    @Autowired
+    private BookingJobs jobs;
+
     private ListingTestSupport support;
     private BookingTestSupport bookings;
     private String owner;
@@ -104,7 +114,7 @@ class NotificationFlowTest {
         assertThat(created.get(0).getSubject()).isEqualTo("Booking request sent: Brvnara na Tari");
         assertThat(created.get(0).getBody()).startsWith("Hello Ana,")
                 .contains("Arrival: " + english(arrival), "Departure: " + english(arrival.plusDays(2)),
-                        "Total price: 10000.00 RSD");
+                        "Total price: 10,000.00 RSD");
         assertThat(created.get(1).getSubject()).isEqualTo("Nova rezervacija čeka vašu potvrdu: Brvnara na Tari");
         assertThat(created.get(1).getBody()).startsWith("Zdravo Ana,").contains("Ana Anić želi da rezerviše")
                 .doesNotContain("Napomena gosta");
@@ -112,7 +122,7 @@ class NotificationFlowTest {
         bookings.approve(owner, bookingId).andExpect(status().isOk());
         assertThat(mails.bookingStatusChanged(lastStatusChange(BookingStatus.AWAITING_PAYMENT)))
                 .singleElement()
-                .satisfies(m -> assertThat(m.getBody()).contains("pay the deposit of 3000.00 RSD by"));
+                .satisfies(m -> assertThat(m.getBody()).contains("pay the deposit of 3,000.00 RSD by"));
 
         bookings.pay(guest, bookingId).andExpect(status().isOk());
         assertThat(mails.bookingStatusChanged(lastStatusChange(BookingStatus.CONFIRMED)))
@@ -127,7 +137,7 @@ class NotificationFlowTest {
                 .singleElement()
                 .satisfies(m -> {
                     assertThat(address(m)).isEqualTo(emailOf(guest));
-                    assertThat(m.getBody()).contains("Reason: Poplava", "everything you paid: 3000.00 RSD");
+                    assertThat(m.getBody()).contains("Reason: Poplava", "everything you paid: 3,000.00 RSD");
                 });
     }
 
@@ -171,22 +181,30 @@ class NotificationFlowTest {
                 });
     }
 
+    // the date is confirmed (and its guests told) only at the minimum deadline, by the scheduler
     @Test
-    void reachingTheMinimumConfirmsTheTourDateToItsGuests() throws Exception {
+    void reachingTheMinimumConfirmsTheTourDateToItsGuestsAtTheDeadline() throws Exception {
         Long tourId = support.createTour(owner);
         support.approveListing(admin, tourId).andExpect(status().isOk());
         LocalDate start = AppTime.today(clock).plusDays(20);
         Long dateId = bookings.createDate(owner, tourId, start);
 
-        bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated());
-        assertThat(events.stream(TourDateConfirmedEvent.class)).isEmpty();
+        Long first = idOf(bookings.bookTour(guest, dateId, 1));
         String second = support.userToken();
-        bookings.bookTour(second, dateId, 1).andExpect(status().isCreated());
+        Long other = idOf(bookings.bookTour(second, dateId, 1));
+        bookings.approve(owner, first).andExpect(status().isOk());
+        bookings.approve(owner, other).andExpect(status().isOk());
+        assertThat(events.stream(TourDateConfirmedEvent.class)).isEmpty();
+
+        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
+        tourDateRepo.saveAndFlush(date);
+        jobs.settleMinimum(dateId);
 
         assertThat(mails.tourDateConfirmed(single(TourDateConfirmedEvent.class)))
                 .extracting(NotificationFlowTest::address).containsExactlyInAnyOrder(emailOf(guest), emailOf(second));
         assertThat(mails.tourDateConfirmed(single(TourDateConfirmedEvent.class)).getFirst().getBody())
-                .contains("Datum ture: " + serbian(start) + " - " + serbian(start.plusDays(1)));
+                .contains("Datum ture: " + serbian(start) + " u 09:00 - " + serbian(start.plusDays(1)));
     }
 
     @Test

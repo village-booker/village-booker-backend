@@ -104,10 +104,15 @@ class ProfileFlowTest {
     void passwordChangesWithTheCurrentPassword() throws Exception {
         String email = email(user);
 
-        changePassword(user, PASSWORD, "new-secret-456").andExpect(status().isNoContent());
+        String newToken = JsonPath.read(changePassword(user, PASSWORD, "new-secret-456")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(), "$.accessToken");
 
         login(email, "new-secret-456").andExpect(status().isOk());
         login(email, PASSWORD).andExpect(status().isUnauthorized());
+        // every earlier token (another device, a stolen one) stops working at once; the new one works
+        me(user).andExpect(status().isUnauthorized());
+        me(newToken).andExpect(status().isOk());
     }
 
     @Test

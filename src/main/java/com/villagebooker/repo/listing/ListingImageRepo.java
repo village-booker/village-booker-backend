@@ -15,8 +15,6 @@ import java.util.List;
 
 public interface ListingImageRepo extends JpaRepository<ListingImage, Long> {
 
-    List<ListingImage> findByListingIdOrderBySortOrder(Long listingId);
-
     // main image (lowest sortOrder among the given statuses) of every listing on a page, in one query instead of N
     @Query("""
             select i.listing.id as listingId, i.url as url

@@ -15,6 +15,7 @@ create temp table tr on commit drop as
     select id from review where booking_id in (select id from tb);
 
 delete from email_message where recipient_id in (select id from tu);
+delete from password_reset_token where user_id in (select id from tu);
 delete from review_report where review_id in (select id from tr)
     or reporter_id in (select id from tu) or resolved_by in (select id from tu);
 delete from review where id in (select id from tr);

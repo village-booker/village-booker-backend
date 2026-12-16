@@ -19,7 +19,7 @@ class BookingSchedulerTest {
     @Test
     void stepsRunInOrder() {
         when(jobs.bookingsToExpire()).thenReturn(List.of(1L));
-        when(jobs.datesPastMinimumDeadline()).thenReturn(List.of(2L));
+        when(jobs.datesToSettle()).thenReturn(List.of(2L));
         when(jobs.bookingsToComplete()).thenReturn(List.of(3L));
         when(jobs.datesToComplete()).thenReturn(List.of(4L));
 
@@ -27,8 +27,8 @@ class BookingSchedulerTest {
 
         InOrder order = inOrder(jobs);
         order.verify(jobs).expire(1L);
-        order.verify(jobs).datesPastMinimumDeadline();
-        order.verify(jobs).cancelBelowMinimum(2L);
+        order.verify(jobs).datesToSettle();
+        order.verify(jobs).settleMinimum(2L);
         order.verify(jobs).complete(3L);
         order.verify(jobs).completeDate(4L);
     }
@@ -36,7 +36,7 @@ class BookingSchedulerTest {
     @Test
     void oneFailingItemDoesNotStopTheOthers() {
         when(jobs.bookingsToExpire()).thenReturn(List.of(1L, 2L));
-        when(jobs.datesPastMinimumDeadline()).thenReturn(List.of());
+        when(jobs.datesToSettle()).thenReturn(List.of());
         when(jobs.bookingsToComplete()).thenReturn(List.of(3L));
         when(jobs.datesToComplete()).thenReturn(List.of());
         doThrow(new IllegalStateException("boom")).when(jobs).expire(1L);

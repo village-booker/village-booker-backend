@@ -5,19 +5,24 @@ import com.villagebooker.common.exception.ErrorCode;
 import com.villagebooker.common.time.AppTime;
 import com.villagebooker.dto.listing.ListingResponse;
 import com.villagebooker.enums.booking.BookingStatus;
+import com.villagebooker.enums.listing.ImageStatus;
 import com.villagebooker.enums.listing.ListingStatus;
 import com.villagebooker.enums.tour.TourDateStatus;
 import com.villagebooker.model.Booking;
 import com.villagebooker.model.Listing;
+import com.villagebooker.model.ListingImage;
 import com.villagebooker.model.Tour;
 import com.villagebooker.model.TourDate;
 import com.villagebooker.repo.booking.BookingRepo;
 import com.villagebooker.repo.listing.ListingRepo;
 import com.villagebooker.repo.tour.TourDateRepo;
+import com.villagebooker.storage.ImageStorage;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.Hibernate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -38,6 +43,7 @@ public class ListingLifecycleService {
     private final BookingRepo bookingRepo;
     private final TourDateRepo tourDateRepo;
     private final ListingStatusHistoryWriter historyWriter;
+    private final ImageStorage imageStorage;
     private final Clock clock;
 
     // no new bookings and out of the search; existing bookings go on as usual
@@ -97,6 +103,26 @@ public class ListingLifecycleService {
         }
         historyWriter.statusChanged(listing, listing.getStatus(), ListingStatus.DELETED, changedBy, reason);
         listing.setStatus(ListingStatus.DELETED);
+        removeImages(listing);
+    }
+
+    // Nobody sees a deleted listing's images any more (bookings show only its name), so the rows go and the files
+    // are deleted from the storage after the commit. A REJECTED image has no file left.
+    private void removeImages(Listing listing) {
+        List<String> publicIds = listing.getImages().stream()
+                .filter(i -> i.getStatus() != ImageStatus.REJECTED)
+                .map(ListingImage::getPublicId)
+                .toList();
+        listing.getImages().clear();
+        if (publicIds.isEmpty()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publicIds.forEach(imageStorage::delete);
+            }
+        });
     }
 
     private Listing lockOwn(Long ownerId, Long listingId) {

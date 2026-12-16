@@ -54,6 +54,11 @@ public class Payment {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    // spec 11: a provider's webhook and a refund on the same payment at once -> the second fails with 409
+    @Version
+    @Column(name = "version")
+    private Long version;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "channel", nullable = false)
     private PaymentChannel channel;

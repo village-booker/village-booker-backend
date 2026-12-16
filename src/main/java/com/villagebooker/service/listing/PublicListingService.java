@@ -41,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -79,16 +80,17 @@ public class PublicListingService {
     @Transactional(readOnly = true)
     public PageResponse<ListingCardResponse> search(ListingSearchRequest request, Pageable page) {
         LocalDate today = AppTime.today(clock);
+        Instant now = Instant.now(clock);
         checkSearch(request, today);
         ListingSort sort = request.sort() != null ? request.sort() : ListingSort.NEWEST;
         PageRequest pageable = PageRequest.of(page.getPageNumber(), page.getPageSize(), sortOf(sort, request.type()));
 
         // with a type the subtype repository is used, because only there the price can be sorted on
         Page<? extends Listing> result = switch (request.type()) {
-            case null -> listingRepo.findAll(PublicListingService.<Listing>spec(request, today, sort), pageable);
+            case null -> listingRepo.findAll(PublicListingService.<Listing>spec(request, today, now, sort), pageable);
             case ACCOMMODATION ->
-                    accommodationRepo.findAll(PublicListingService.<Accommodation>spec(request, today, sort), pageable);
-            case TOUR -> tourRepo.findAll(PublicListingService.<Tour>spec(request, today, sort), pageable);
+                    accommodationRepo.findAll(PublicListingService.<Accommodation>spec(request, today, now, sort), pageable);
+            case TOUR -> tourRepo.findAll(PublicListingService.<Tour>spec(request, today, now, sort), pageable);
         };
         Map<Long, String> images = mainImages.forGuests(result.getContent());
         return PageResponse.of(result, listing -> card(listing, request, images.get(listing.getId())));
@@ -100,11 +102,13 @@ public class PublicListingService {
         ListingResponse full = ListingResponse.from(listing);
         User host = listing.getOwner();
 
+        LocalDate today = AppTime.today(clock);
+        Instant now = Instant.now(clock);
         List<TourDateResponse> dates = listing instanceof Tour
                 ? tourDateRepo.findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
-                                listingId, BOOKABLE_DATE, AppTime.today(clock).plusDays(1)).stream()
+                                listingId, BOOKABLE_DATE, today.plusDays(1)).stream()
+                        .filter(d -> d.takesBookings(today, now) && d.getFreePlaces() > 0)
                         .map(TourDateResponse::from)
-                        .filter(d -> d.freePlaces() > 0)
                         .toList()
                 : List.of();
 
@@ -179,8 +183,8 @@ public class PublicListingService {
     }
 
     private static <T extends Listing> Specification<T> spec(ListingSearchRequest request, LocalDate today,
-                                                             ListingSort sort) {
-        Specification<T> search = ListingSearchSpecs.search(request, today);
+                                                             Instant now, ListingSort sort) {
+        Specification<T> search = ListingSearchSpecs.search(request, today, now);
         return sort == ListingSort.RATING ? search.and(ListingSearchSpecs.orderByRating()) : search;
     }
 

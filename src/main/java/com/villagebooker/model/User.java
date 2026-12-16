@@ -93,6 +93,12 @@ public class User {
     @Column(name = "email_verified_at")
     private Instant emailVerifiedAt;
 
+    // Goes into every login token (JwtService) and must match (JwtAuthFilter): raised when the password is changed or
+    // reset, so every token issued before, a stolen one too, stops working at once.
+    @ColumnDefault("0")
+    @Column(name = "token_version", nullable = false)
+    private int tokenVersion;
+
     @Column(name = "deleted_at")
     private Instant deletedAt;
 

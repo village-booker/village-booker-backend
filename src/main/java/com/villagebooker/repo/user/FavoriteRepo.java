@@ -16,13 +16,12 @@ import java.util.List;
 
 public interface FavoriteRepo extends JpaRepository<Favorite, Long> {
 
-    @EntityGraph(attributePaths = "listing")
+    // listing.owner: FavoriteService checks whether the host is blocked (bookable)
+    @EntityGraph(attributePaths = {"listing", "listing.owner"})
     Page<Favorite> findByUserIdAndListingStatusIn(Long userId, Collection<ListingStatus> statuses, Pageable pageable);
 
     @Query("select f.listing.id from Favorite f where f.user.id = :userId and f.listing.id in :listingIds")
     List<Long> findListingIds(@Param("userId") Long userId, @Param("listingIds") Collection<Long> listingIds);
-
-    boolean existsByUserIdAndListingId(Long userId, Long listingId);
 
     // idempotent even when two requests add the same listing at once (no unique violation, no aborted transaction)
     @Modifying

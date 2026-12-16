@@ -268,7 +268,8 @@ class BookingCancellationFlowTest {
         assertDate(dateId, 12, TourDateStatus.FULL);
 
         cancelAsGuest(guest, first, null).andExpect(status().isOk());
-        assertDate(dateId, 10, TourDateStatus.CONFIRMED);
+        // before the minimum deadline a date that is not full is OPEN (the scheduler confirms it at the deadline)
+        assertDate(dateId, 10, TourDateStatus.OPEN);
         bookings.bookTour(support.userToken(), dateId, 2).andExpect(status().isCreated());
     }
 
@@ -284,7 +285,7 @@ class BookingCancellationFlowTest {
         String leaver = support.userToken();
         Long left = BookingTestSupport.idOf(bookings.bookTour(leaver, dateId, 1).andExpect(status().isCreated()));
         cancelAsGuest(leaver, left, null).andExpect(status().isOk());
-        assertDate(dateId, 5, TourDateStatus.CONFIRMED);
+        assertDate(dateId, 5, TourDateStatus.OPEN);
 
         cancelDate(owner, tourId, dateId, "Nevreme na Drini")
                 .andExpect(status().isOk())

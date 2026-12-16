@@ -10,8 +10,6 @@ import java.util.List;
 
 public interface UnavailablePeriodRepo extends JpaRepository<UnavailablePeriod, Long> {
 
-    List<UnavailablePeriod> findByListingIdOrderByStartDate(Long listingId);
-
     List<UnavailablePeriod> findByListingIdAndEndDateGreaterThanEqualOrderByStartDate(Long listingId, LocalDate date);
 
     @Query("""

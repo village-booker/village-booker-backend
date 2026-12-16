@@ -8,6 +8,7 @@ import com.villagebooker.model.Booking;
 import com.villagebooker.model.EmailMessage;
 import com.villagebooker.model.Listing;
 import com.villagebooker.model.Payment;
+import com.villagebooker.model.TourDate;
 import com.villagebooker.model.User;
 import com.villagebooker.repo.booking.BookingRepo;
 import com.villagebooker.repo.listing.ListingRepo;
@@ -17,11 +18,14 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -129,9 +133,9 @@ public class NotificationMails {
         params.put("listing", listing.getName());
         params.put("dates", dates(b, sr));
         params.put("guests", String.valueOf(b.getGuestCount()));
-        params.put("total", money(b.getTotalPrice()));
-        params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue()) : null);
-        params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount()));
+        params.put("total", money(b.getTotalPrice(), sr));
+        params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue(), sr) : null);
+        params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount(), sr));
         params.put("guest", guest.getDeletedAt() != null ? (sr ? "Bivši korisnik" : "Former user")
                 : guest.getFirstName() + " " + guest.getLastName());
         params.put("note", b.getNote());
@@ -141,7 +145,7 @@ public class NotificationMails {
             BigDecimal refund = paymentRepo.findByBookingIdOrderById(b.getId()).stream()
                     .map(Payment::getRefundAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            params.put("refund", refund.signum() > 0 ? money(refund) : null);
+            params.put("refund", refund.signum() > 0 ? money(refund, sr) : null);
         }
         return params;
     }
@@ -151,10 +155,17 @@ public class NotificationMails {
             return (sr ? "Dolazak: " : "Arrival: ") + date(b.getStartDate(), sr) + "\n"
                     + (sr ? "Odlazak: " : "Departure: ") + date(b.getEndDate().plusDays(1), sr);
         }
-        String days = b.getStartDate().equals(b.getEndDate())
-                ? date(b.getStartDate(), sr)
-                : date(b.getStartDate(), sr) + " - " + date(b.getEndDate(), sr);
-        return (sr ? "Datum ture: " : "Tour date: ") + days;
+        TourDate tourDate = b.getTourDate();
+        String start = TIME.format(tourDate.getStartTime());
+        String when;
+        if (tourDate.getEndTime() != null) {
+            when = date(b.getStartDate(), sr) + ", " + start + " - " + TIME.format(tourDate.getEndTime());
+        } else if (b.getStartDate().equals(b.getEndDate())) {
+            when = date(b.getStartDate(), sr) + (sr ? " u " : " at ") + start;
+        } else {
+            when = date(b.getStartDate(), sr) + (sr ? " u " : " at ") + start + " - " + date(b.getEndDate(), sr);
+        }
+        return (sr ? "Datum ture: " : "Tour date: ") + when;
     }
 
     private static String date(LocalDate date, boolean sr) {
@@ -166,7 +177,12 @@ public class NotificationMails {
         return date(local.toLocalDate(), sr) + (sr ? " u " : " at ") + TIME.format(local);
     }
 
-    private static String money(BigDecimal amount) {
-        return amount.setScale(2, RoundingMode.HALF_UP).toPlainString() + " RSD";
+    // 5.000,00 RSD in Serbian, 5,000.00 RSD in English
+    private static String money(BigDecimal amount, boolean sr) {
+        DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.ROOT);
+        symbols.setGroupingSeparator(sr ? '.' : ',');
+        symbols.setDecimalSeparator(sr ? ',' : '.');
+        DecimalFormat format = new DecimalFormat("#,##0.00", symbols);
+        return format.format(amount.setScale(2, RoundingMode.HALF_UP)) + " RSD";
     }
 }

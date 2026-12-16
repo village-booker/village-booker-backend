@@ -7,6 +7,7 @@ import com.villagebooker.common.exception.ConflictException;
 import com.villagebooker.common.exception.ErrorCode;
 import com.villagebooker.common.exception.NotFoundException;
 import com.villagebooker.common.time.AppTime;
+import com.villagebooker.config.BookingProperties;
 import com.villagebooker.dto.booking.OwnerCancellationRequest;
 import com.villagebooker.dto.tour.TourDateRequest;
 import com.villagebooker.dto.tour.TourDateResponse;
@@ -43,6 +44,7 @@ public class TourDateService {
     private final ListingRepo listingRepo;
     private final BookingRepo bookingRepo;
     private final BookingCanceller bookingCanceller;
+    private final BookingProperties bookingProperties;
     private final Clock clock;
 
     @Transactional
@@ -52,8 +54,14 @@ public class TourDateService {
         OwnerListingService.checkNotRemoved(tour);
 
         LocalDate start = request.startDate();
-        if (!start.isAfter(AppTime.today(clock))) {
+        LocalDate today = AppTime.today(clock);
+        if (!start.isAfter(today)) {
             throw new BadRequestException(ErrorCode.TOUR_DATE_IN_PAST, "A tour date must start tomorrow or later.");
+        }
+        int maxMonths = bookingProperties.maxMonthsAhead();
+        if (start.isAfter(today.plusMonths(maxMonths))) {
+            throw new BadRequestException(ErrorCode.TOUR_DATE_TOO_FAR_AHEAD,
+                    "A tour date can start at most " + maxMonths + " months ahead.", Map.of("maxMonths", maxMonths));
         }
         Instant deadline = AppTime.startOfDay(start.minusDays(request.minGuestsDeadlineDaysBefore()));
         if (!deadline.isAfter(Instant.now(clock))) {
@@ -72,6 +80,9 @@ public class TourDateService {
         date.setStartDate(start);
         date.setStartTime(time);
         date.setEndDate(start.plusDays(tour.getDurationDays() - 1));
+        date.setDurationHours(tour.getDurationHours());
+        date.setMinGuests(tour.getMinGuests());
+        date.setMaxGuests(tour.getMaxGuests());
         date.setMinGuestsDeadline(deadline);
         return TourDateResponse.from(tourDateRepo.save(date));
     }

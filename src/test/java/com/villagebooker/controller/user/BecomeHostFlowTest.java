@@ -64,9 +64,9 @@ class BecomeHostFlowTest {
         assertThat(user.getHostTermsVersion()).isEqualTo(terms.hostVersion());
         assertThat(user.getHostTermsAcceptedAt()).isNotNull();
 
-        // the new token carries OWNER, the old one still says USER until it expires
+        // the role is read from the database for every request, so the old token is a host's at once too
         probeOwner(newToken).andExpect(status().isOk());
-        probeOwner(oldToken).andExpect(status().isForbidden());
+        probeOwner(oldToken).andExpect(status().isOk());
     }
 
     @Test

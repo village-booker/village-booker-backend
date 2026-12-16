@@ -1,40 +1,35 @@
 package com.villagebooker.service.booking;
 
 import com.villagebooker.enums.tour.TourDateStatus;
-import com.villagebooker.model.Tour;
 import com.villagebooker.model.TourDate;
 
-import java.time.Instant;
-
-// bookedCount and the status it decides (spec 5.1); only under the tour date lock (TourDateRepo.findByIdForUpdate)
+// bookedCount and the status it decides (spec 5.1); only under the tour date lock (TourDateRepo.findByIdForUpdate).
+// The minimum is not decided here: until the scheduler confirms the date at its deadline (confirmedAt) it stays OPEN,
+// or FULL while every place is taken (BookingJobs.settleMinimum).
 final class TourDateSeats {
 
     private TourDateSeats() {
     }
 
     static void take(TourDate date, int guestCount) {
-        Tour tour = date.getTour();
-        int booked = date.getBookedCount() + guestCount;
-        date.setBookedCount(booked);
-        if (booked == tour.getMaxGuests()) {
-            date.setStatus(TourDateStatus.FULL);
-        } else if (booked >= tour.getMinGuests()) {
-            date.setStatus(TourDateStatus.CONFIRMED);
+        date.setBookedCount(date.getBookedCount() + guestCount);
+        date.setStatus(statusFor(date));
+    }
+
+    // a cancelled or completed date keeps its status
+    static void release(TourDate date, int guestCount) {
+        date.setBookedCount(date.getBookedCount() - guestCount);
+        if (date.getStatus() == TourDateStatus.OPEN || date.getStatus() == TourDateStatus.CONFIRMED
+                || date.getStatus() == TourDateStatus.FULL) {
+            date.setStatus(statusFor(date));
         }
     }
 
-    // After the minimum deadline a confirmed date stays confirmed even below the minimum: the tour takes place.
-    // at = when the places were freed; a request that expires at the deadline itself is not counted at the deadline.
-    static void release(TourDate date, int guestCount, Instant at) {
-        int booked = date.getBookedCount() - guestCount;
-        date.setBookedCount(booked);
-        if (date.getStatus() != TourDateStatus.FULL && date.getStatus() != TourDateStatus.CONFIRMED) {
-            return;
+    // after the deadline a confirmed date stays confirmed even below the minimum: the tour takes place
+    private static TourDateStatus statusFor(TourDate date) {
+        if (date.getBookedCount() >= date.getMaxGuests()) {
+            return TourDateStatus.FULL;
         }
-        if (booked < date.getTour().getMinGuests() && !at.isAfter(date.getMinGuestsDeadline())) {
-            date.setStatus(TourDateStatus.OPEN);
-        } else {
-            date.setStatus(TourDateStatus.CONFIRMED);
-        }
+        return date.getConfirmedAt() != null ? TourDateStatus.CONFIRMED : TourDateStatus.OPEN;
     }
 }

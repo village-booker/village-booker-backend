@@ -7,7 +7,9 @@ import com.villagebooker.model.Booking;
 import com.villagebooker.model.TourDate;
 import com.villagebooker.repo.booking.BookingRepo;
 import com.villagebooker.repo.tour.TourDateRepo;
+import com.villagebooker.service.notification.TourDateConfirmedEvent;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,22 +23,24 @@ import java.util.Set;
 // acted in between). Two instances doing the same step are stopped by the tour date lock and @Version on Booking.
 @Component
 @RequiredArgsConstructor
-class BookingJobs {
+public class BookingJobs {
 
     private static final Set<TourDateStatus> TAKING_PLACE = Set.of(TourDateStatus.CONFIRMED, TourDateStatus.FULL);
+    // dates whose minimum has not been decided yet (FULL can be reached before the deadline)
+    private static final Set<TourDateStatus> UNSETTLED = Set.of(TourDateStatus.OPEN, TourDateStatus.FULL);
 
     private final BookingRepo bookingRepo;
     private final TourDateRepo tourDateRepo;
     private final BookingStatusChanger statusChanger;
     private final BookingCanceller canceller;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     @Transactional(readOnly = true)
     public List<Long> bookingsToExpire() {
         return bookingRepo.findIdsToExpire(BookingStatus.EXPIRABLE, Instant.now(clock));
     }
 
-    // the places are freed at the moment the booking expired, which can be the minimum deadline itself
     @Transactional
     public void expire(Long bookingId) {
         Booking booking = bookingRepo.findById(bookingId).orElseThrow();
@@ -46,20 +50,36 @@ class BookingJobs {
         }
         statusChanger.moveTo(booking, BookingStatus.EXPIRED);
         if (booking.getTourDate() != null) {
-            canceller.releasePlaces(booking, expiresAt);
+            canceller.releasePlaces(booking);
         }
     }
 
     @Transactional(readOnly = true)
-    public List<Long> datesPastMinimumDeadline() {
-        return tourDateRepo.findIdsPastDeadline(TourDateStatus.OPEN, Instant.now(clock));
+    public List<Long> datesToSettle() {
+        return tourDateRepo.findIdsToSettle(UNSETTLED, Instant.now(clock));
     }
 
-    // still OPEN after the deadline = below the minimum (TourDateSeats.take confirms a date at the minimum)
+    // At the deadline every request is settled: expiresAt is cut to the deadline, step 1 expires them, and one that
+    // step 1 just missed is expired here. So bookedCount holds only approved bookings: enough -> the date is confirmed
+    // and its guests are told; too few -> it is cancelled with a full refund.
     @Transactional
-    public void cancelBelowMinimum(Long dateId) {
+    public void settleMinimum(Long dateId) {
         TourDate date = tourDateRepo.findByIdForUpdate(dateId).orElseThrow();
-        if (date.getStatus() != TourDateStatus.OPEN || date.getMinGuestsDeadline().isAfter(Instant.now(clock))) {
+        Instant now = Instant.now(clock);
+        if (!UNSETTLED.contains(date.getStatus()) || date.getConfirmedAt() != null
+                || !date.getMinGuestsDeadline().isBefore(now)) {
+            return;
+        }
+        for (Booking booking : bookingRepo.findByTourDateIdAndStatusIn(dateId, BookingStatus.EXPIRABLE)) {
+            statusChanger.moveTo(booking, BookingStatus.EXPIRED);
+            TourDateSeats.release(date, booking.getGuestCount());
+        }
+        if (date.getBookedCount() >= date.getMinGuests()) {
+            date.setConfirmedAt(now);
+            if (date.getStatus() == TourDateStatus.OPEN) {
+                date.setStatus(TourDateStatus.CONFIRMED);
+            }
+            events.publishEvent(new TourDateConfirmedEvent(date.getId()));
             return;
         }
         for (Booking booking : bookingRepo.findByTourDateIdAndStatusIn(dateId, BookingStatus.ACTIVE)) {
@@ -89,7 +109,8 @@ class BookingJobs {
     @Transactional
     public void completeDate(Long dateId) {
         TourDate date = tourDateRepo.findByIdForUpdate(dateId).orElseThrow();
-        if (TAKING_PLACE.contains(date.getStatus()) && date.getEndDate().isBefore(AppTime.today(clock))) {
+        if (TAKING_PLACE.contains(date.getStatus()) && date.getConfirmedAt() != null
+                && date.getEndDate().isBefore(AppTime.today(clock))) {
             date.setStatus(TourDateStatus.COMPLETED);
         }
     }

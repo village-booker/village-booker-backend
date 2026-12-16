@@ -21,21 +21,20 @@ import java.util.Optional;
 // JpaSpecificationExecutor: the owner's and the admin's lists with optional filters (status, listing, guest, owner)
 public interface BookingRepo extends JpaRepository<Booking, Long>, JpaSpecificationExecutor<Booking> {
 
-    // listing (and guest) loaded in the same query, otherwise mapping to DTO makes N+1 queries
-    @EntityGraph(attributePaths = "listing")
+    // listing (guest, tour date) loaded in the same query, otherwise mapping to DTO makes N+1 queries
+    @EntityGraph(attributePaths = {"listing", "tourDate"})
     Page<Booking> findByGuestId(Long guestId, Pageable pageable);
-
-    @EntityGraph(attributePaths = {"listing", "guest"})
-    Page<Booking> findByListingOwnerId(Long ownerId, Pageable pageable);
 
     // listing.owner for the admin's list (for the host's own list it is the host, one row)
     @Override
-    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest"})
+    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest", "tourDate"})
     Page<Booking> findAll(Specification<Booking> spec, Pageable pageable);
 
-    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest"})
+    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest", "tourDate"})
     Optional<Booking> findWithPartiesById(Long id);
 
+    // no tourDate here and below: cancelling then locks the date, and that query must be its first load
+    // (BookingCanceller.releasePlaces)
     @EntityGraph(attributePaths = "listing")
     Optional<Booking> findByIdAndGuestId(Long id, Long guestId);
 
@@ -86,11 +85,13 @@ public interface BookingRepo extends JpaRepository<Booking, Long>, JpaSpecificat
     // any booking (also cancelled / expired) on a tour date: then the date is cancelled instead of deleted
     boolean existsByTourDateId(Long tourDateId);
 
-    // bookings of a listing that have not begun yet (deleting the listing cancels them)
+    // active bookings of a listing that have not begun yet (they block deleting it, spec 9.3)
     List<Booking> findByListingIdAndStatusInAndStartDateAfterOrderByStartDate(
             Long listingId, Collection<BookingStatus> statuses, LocalDate today);
 
     long countByGuestId(Long guestId);
+
+    long countByGuestIdAndStatus(Long guestId, BookingStatus status);
 
     List<Booking> findByGuestIdAndStatusIn(Long guestId, Collection<BookingStatus> statuses);
 

@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.List;
@@ -277,10 +278,12 @@ class ListingLifecycleFlowTest {
         Long running = bookings.createDate(owner, tourId, today.plusDays(30));
         Long onTour = idOf(bookings.bookTour(support.userToken(), running, 2).andExpect(status().isCreated()));
         bookings.approve(owner, onTour).andExpect(status().isOk());
-        // the 2-day tour started yesterday and ends today
+        // the 2-day tour started yesterday and ends today (confirmed by the scheduler at its deadline)
         TourDate date = tourDateRepo.findById(running).orElseThrow();
         date.setStartDate(today.minusDays(1));
         date.setEndDate(today);
+        date.setStatus(TourDateStatus.CONFIRMED);
+        date.setConfirmedAt(Instant.now().minusSeconds(60));
         tourDateRepo.saveAndFlush(date);
         dates(onTour, today.minusDays(1), today);
 

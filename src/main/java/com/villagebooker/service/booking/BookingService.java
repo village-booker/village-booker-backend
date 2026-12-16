@@ -5,6 +5,7 @@ import com.villagebooker.common.exception.ConflictException;
 import com.villagebooker.common.exception.ErrorCode;
 import com.villagebooker.common.exception.NotFoundException;
 import com.villagebooker.common.time.AppTime;
+import com.villagebooker.config.BookingProperties;
 import com.villagebooker.dto.booking.AccommodationBookingRequest;
 import com.villagebooker.dto.booking.BookingCancellationRequest;
 import com.villagebooker.dto.booking.BookingResponse;
@@ -13,7 +14,6 @@ import com.villagebooker.dto.booking.TourBookingRequest;
 import com.villagebooker.dto.common.PageResponse;
 import com.villagebooker.enums.booking.BookingStatus;
 import com.villagebooker.enums.listing.ListingStatus;
-import com.villagebooker.enums.tour.TourDateStatus;
 import com.villagebooker.model.Accommodation;
 import com.villagebooker.model.Booking;
 import com.villagebooker.model.Listing;
@@ -29,7 +29,6 @@ import com.villagebooker.service.listing.ListingPrices;
 import com.villagebooker.service.listing.OwnerListingService;
 import com.villagebooker.service.listing.PublicListingService;
 import com.villagebooker.service.notification.BookingCreatedEvent;
-import com.villagebooker.service.notification.TourDateConfirmedEvent;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.Hibernate;
 import org.springframework.context.ApplicationEventPublisher;
@@ -38,17 +37,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Map;
-import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 public class BookingService {
-
-    static final int MAX_DAYS_AHEAD = 365;
-
-    private static final Set<TourDateStatus> BOOKABLE_DATE = Set.of(TourDateStatus.OPEN, TourDateStatus.CONFIRMED);
 
     private final BookingRepo bookingRepo;
     private final ListingRepo listingRepo;
@@ -57,6 +52,7 @@ public class BookingService {
     private final UserRepo userRepo;
     private final BookingStatusChanger statusChanger;
     private final BookingCanceller canceller;
+    private final BookingProperties properties;
     private final Clock clock;
     private final ApplicationEventPublisher events;
     private final EmailVerificationService emailVerification;
@@ -64,14 +60,16 @@ public class BookingService {
     @Transactional
     public BookingResponse createAccommodation(Long guestId, AccommodationBookingRequest request) {
         emailVerification.requireVerified(guestId);
+        checkPendingRequests(guestId);
         LocalDate start = request.arrival();
         LocalDate end = request.departure().minusDays(1);
         LocalDate today = AppTime.today(clock);
-        if (end.isBefore(start) || !start.isAfter(today) || end.isAfter(today.plusDays(MAX_DAYS_AHEAD))) {
+        int maxMonths = properties.maxMonthsAhead();
+        if (end.isBefore(start) || !start.isAfter(today) || end.isAfter(today.plusMonths(maxMonths))) {
             throw new BadRequestException(ErrorCode.BOOKING_DATES_INVALID,
                     "arrival must be tomorrow or later, departure after arrival and the last night at most "
-                            + MAX_DAYS_AHEAD + " days ahead.",
-                    Map.of("maxDays", MAX_DAYS_AHEAD));
+                            + maxMonths + " months ahead.",
+                    Map.of("maxMonths", maxMonths));
         }
 
         // same lock as unavailable periods and listing deletion (spec 5.0): the checks below see a stable state
@@ -94,6 +92,7 @@ public class BookingService {
     @Transactional
     public BookingResponse createTour(Long guestId, TourBookingRequest request) {
         emailVerification.requireVerified(guestId);
+        checkPendingRequests(guestId);
         Long tourId = tourDateRepo.findTourIdById(request.tourDateId())
                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
         // lock order Listing -> TourDate (spec 5): listing deletion locks the listing too
@@ -101,22 +100,18 @@ public class BookingService {
         Tour tour = (Tour) listing;
         TourDate date = tourDateRepo.findByIdForUpdate(request.tourDateId())
                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
-        if (!BOOKABLE_DATE.contains(date.getStatus()) || !date.getStartDate().isAfter(AppTime.today(clock))) {
+        if (!date.takesBookings(AppTime.today(clock), Instant.now(clock))) {
             throw new ConflictException(ErrorCode.TOUR_DATE_NOT_BOOKABLE,
                     "Tour date " + date.getId() + " no longer takes bookings.",
                     Map.of("status", date.getStatus().name()));
         }
-        int freePlaces = tour.getMaxGuests() - date.getBookedCount();
+        int freePlaces = date.getFreePlaces();
         if (request.guestCount() > freePlaces) {
             throw new ConflictException(ErrorCode.TOUR_DATE_CAPACITY_EXCEEDED,
                     "Only " + freePlaces + " places are left on this tour date.",
                     Map.of("freePlaces", freePlaces));
         }
-        TourDateStatus before = date.getStatus();
         TourDateSeats.take(date, request.guestCount());
-        if (before == TourDateStatus.OPEN && date.getStatus() != TourDateStatus.OPEN) {
-            events.publishEvent(new TourDateConfirmedEvent(date.getId()));
-        }
 
         Booking booking = newBooking(guestId, listing, request.guestCount(), request.note(),
                 date.getStartDate(), date.getEndDate());
@@ -141,6 +136,15 @@ public class BookingService {
             throw new BadRequestException(ErrorCode.CANNOT_BOOK_OWN_LISTING, "A host cannot book their own listing.");
         }
         return listing;
+    }
+
+    // every request holds nights or places for up to a day, so one guest cannot hold many at once
+    private void checkPendingRequests(Long guestId) {
+        int max = properties.maxPendingRequests();
+        if (bookingRepo.countByGuestIdAndStatus(guestId, BookingStatus.AWAITING_OWNER_APPROVAL) >= max) {
+            throw new ConflictException(ErrorCode.TOO_MANY_PENDING_BOOKINGS,
+                    "At most " + max + " booking requests can wait for hosts at once.", Map.of("max", max));
+        }
     }
 
     // accommodation only: a tour's min / max count for the whole date (spec 1.3), checked as capacity

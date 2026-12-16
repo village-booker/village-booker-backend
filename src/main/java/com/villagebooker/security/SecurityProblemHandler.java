@@ -4,6 +4,7 @@ import com.villagebooker.common.exception.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
@@ -44,6 +45,14 @@ public class SecurityProblemHandler implements AuthenticationEntryPoint, AccessD
     // a valid token of a user the admin has blocked (JwtAuthFilter)
     public void userBlocked(HttpServletRequest request, HttpServletResponse response) throws IOException {
         write(response, request, HttpStatus.FORBIDDEN, ErrorCode.USER_BLOCKED, "This account is blocked.");
+    }
+
+    // RateLimitFilter: too many requests from one address
+    public void tooManyRequests(HttpServletRequest request, HttpServletResponse response, long retryAfterSeconds)
+            throws IOException {
+        response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfterSeconds));
+        write(response, request, HttpStatus.TOO_MANY_REQUESTS, ErrorCode.TOO_MANY_REQUESTS,
+                "Too many requests. Try again in " + retryAfterSeconds + " seconds.");
     }
 
     private void write(HttpServletResponse response, HttpServletRequest request,

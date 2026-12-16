@@ -25,7 +25,8 @@ import java.util.Base64;
 import java.util.List;
 
 // "Forgot password": a one-time link by email (saved to email_message like every other email), valid for
-// app.password-reset.timeout. Earlier tokens issued with a password change stay valid until they expire.
+// app.password-reset.timeout. A reset ends every earlier login token (User.tokenVersion): whoever had the account
+// before loses it at once.
 @Service
 @RequiredArgsConstructor
 public class PasswordResetService {
@@ -78,6 +79,7 @@ public class PasswordResetService {
                     .orElseThrow(() -> new BadRequestException(ErrorCode.PASSWORD_RESET_TOKEN_INVALID,
                             "This password reset link is invalid or has expired."));
             reset.getUser().setPasswordHash(passwordHash);
+            reset.getUser().setTokenVersion(reset.getUser().getTokenVersion() + 1);
             reset.setUsedAt(now);
             tokenRepo.closeUnused(reset.getUser().getId(), now);
         });

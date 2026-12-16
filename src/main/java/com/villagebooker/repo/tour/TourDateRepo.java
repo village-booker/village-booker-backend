@@ -35,12 +35,20 @@ public interface TourDateRepo extends JpaRepository<TourDate, Long> {
     List<TourDate> findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
             Long tourId, Collection<TourDateStatus> statuses, LocalDate from);
 
-    // scheduler: OPEN dates whose minimum deadline has passed -> CANCELLED
-    @Query("select d.id from TourDate d where d.status = :status and d.minGuestsDeadline < :now order by d.id")
-    List<Long> findIdsPastDeadline(@Param("status") TourDateStatus status, @Param("now") Instant now);
+    // scheduler: dates past their minimum deadline that are not confirmed yet -> CONFIRMED or CANCELLED
+    @Query("""
+            select d.id from TourDate d
+            where d.status in :statuses and d.confirmedAt is null and d.minGuestsDeadline < :now
+            order by d.id
+            """)
+    List<Long> findIdsToSettle(@Param("statuses") Collection<TourDateStatus> statuses, @Param("now") Instant now);
 
     // scheduler: finished dates -> COMPLETED
-    @Query("select d.id from TourDate d where d.status in :statuses and d.endDate < :today order by d.id")
+    @Query("""
+            select d.id from TourDate d
+            where d.status in :statuses and d.confirmedAt is not null and d.endDate < :today
+            order by d.id
+            """)
     List<Long> findIdsEndedBefore(@Param("statuses") Collection<TourDateStatus> statuses,
                                   @Param("today") LocalDate today);
 }

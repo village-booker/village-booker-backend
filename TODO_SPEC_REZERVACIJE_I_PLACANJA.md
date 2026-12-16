@@ -156,7 +156,7 @@ ukupnaCena  = cena za noc * broj noci
 - `OTKAZANO_ADMIN` (odluka tima, novembar 2026: admin resava ono sto gost i domacin ne mogu sami, npr. zapocet boravak ili rezervacije blokiranog domacina)
 - `ZAVRSENO`
 
-Za turu nema posebnog statusa "ceka minimum". Rezervacija je `ODOBRENO`, a da li ce se tura odrzati cita se iz `TerminTure.status` (`OTVOREN` = jos se ceka minimum, `POTVRDJEN`/`POPUNJEN` = sigurno).
+Za turu nema posebnog statusa "ceka minimum". Rezervacija je `ODOBRENO`, a da li ce se tura odrzati cita se iz `TerminTure.status` (`OTVOREN` = jos se ceka minimum, `POTVRDJEN` = sigurno; `POPUNJEN` je sigurno tek posle roka, `potvrdjenAt` / `confirmedAt` postavljen).
 
 ### 2.2 StatusPlacanja
 
@@ -271,12 +271,15 @@ Datum je zauzet ako se preklapa sa aktivnom rezervacijom **ili** sa `NedostupanP
 - Invarijanta: `termin != null` => `termin.tura.id == usluga.id`.
 - Datumi termina su zatvoreni: `datumDo = datumOd + tura.brojDana - 1`. Tura 12.10-13.10 (2 dana) se cuva kao `[12.10, 13.10]`; jednodnevna tura 12.10 kao `[12.10, 12.10]`.
 - `minBrOsoba` / `maksBrOsoba` kod ture vaze za **ceo termin**, ne za jednu grupu.
+- Termin pri pravljenju dobija snimak ture: `minBrOsoba`, `maksBrOsoba`, trajanje u satima (`TourDate.minGuests`, `maxGuests`, `durationHours`). Izmena ture (zahtev za izmenu) vazi samo za termine napravljene posle nje (odluka tima, decembar 2026); kapacitet i minimum se uvek citaju sa termina.
 - Kapacitet: u transakciji, uz `PESSIMISTIC_WRITE` lock na termin (`TourDateRepo.findByIdForUpdate`):
-  - `brPrijavljenih + brOsoba > tura.maksBrOsoba` -> HTTP `409`
+  - `brPrijavljenih + brOsoba > termin.maksBrOsoba` -> HTTP `409`
   - inace `brPrijavljenih += brOsoba`
-  - `brPrijavljenih >= minBrOsoba` -> termin `POTVRDJEN`
   - `brPrijavljenih == maksBrOsoba` -> termin `POPUNJEN`
-- Otkazivanje / istek rezervacije: `brPrijavljenih -= brOsoba`, `POPUNJEN` -> `POTVRDJEN` (ili `OTVOREN` ako padne ispod minimuma pre `rokZaMin`).
+- Minimum se **ne** odlucuje pri prijavi (izmena, decembar 2026): u `brPrijavljenih` su i zahtevi koje vlasnik jos nije odobrio, pa bi termin bio "potvrdjen" (i gosti dobili mejl) pre nego sto je sigurno. Do `rokZaMin` termin je `OTVOREN` (ili `POPUNJEN`); u roku scheduler (sekcija 8) termin potvrdi (`POTVRDJEN`, `potvrdjenAt`, mejl gostima) ili otkaze.
+- Otkazivanje / istek rezervacije: `brPrijavljenih -= brOsoba`; pre roka `POPUNJEN` -> `OTVOREN`, posle potvrde `POPUNJEN` -> `POTVRDJEN` (potvrdjen termin ostaje potvrdjen i ispod minimuma).
+- `OTVOREN` termin kome je prosao `rokZaMin` ne prima nove prijave (ceka scheduler), i ne prikazuje se u pretrazi.
+- Termin pocinje najkasnije 3 meseca unapred (`app.booking.max-months-ahead`); isto vazi za poslednju noc rezervacije smestaja i za nedostupne periode.
 - Kapacitet zauzimaju aktivni statusi: `CEKA_POTVRDU_VLASNIKA`, `CEKA_PLACANJE`, `ODOBRENO`.
 - Termin sa prijavama se ne pomera; vlasnik ga otkazuje (`OTKAZAN` -> sve rezervacije `OTKAZANO_VLASNIK`, puni refund) i pravi novi.
 - `rokZaMin` (`minGuestsDeadline`) zadaje vlasnik pri pravljenju termina kao broj dana pre pocetka (0..30): rok je ponoc (Europe/Belgrade) na pocetku dana `datumOd - brojDana`. Termin pocinje najranije sutra, a rok mora biti u buducnosti.
@@ -315,8 +318,8 @@ Datum je zauzet ako se preklapa sa aktivnom rezervacijom **ili** sa `NedostupanP
   1. istek: `WHERE status IN (EXPIRABLE) AND istice_u < now()` (indeks `idx_booking_status_expires`) -> `ISTEKLO`.
      - Smestaj: noci se oslobadjaju same, jer overlap blokira samo aktivne statuse.
      - Tura: umanjuje se `TerminTure.brPrijavljenih` (vidi 5.1). Mesta se oslobadjaju u trenutku `isticeU`, pa zahtev koji istekne bas u `rokZaMin` vraca termin u `OTVOREN` i ne racuna se u minimum.
-  2. minimum: termin `OTVOREN` kome je prosao `rokZaMin` (`OTVOREN` znaci ispod minimuma) -> termin `OTKAZAN`, sve aktivne rezervacije `OTKAZANO_NEDOVOLJNO_PRIJAVA`, puni refund. Ovo otkazivanje sme i na dan pocetka ture (rok 0 dana pre = pocetak prvog dana).
-  3. zavrsavanje: rezervacija `ODOBRENO` sa `rezervacijaDo < danas` -> `ZAVRSENO`; termin `POTVRDJEN` / `POPUNJEN` sa `datumDo < danas` -> `ZAVRSEN`.
+  2. minimum: termin `OTVOREN` / `POPUNJEN` bez `potvrdjenAt` kome je prosao `rokZaMin`: zahtevi koji jos cekaju -> `ISTEKLO` (ako ih korak 1 nije stigao), pa `brPrijavljenih >= minBrOsoba` -> `POTVRDJEN` (`POPUNJEN` ostaje), `potvrdjenAt`, mejl svim gostima termina; inace termin `OTKAZAN`, sve aktivne rezervacije `OTKAZANO_NEDOVOLJNO_PRIJAVA`, puni refund. Ovo otkazivanje sme i na dan pocetka ture (rok 0 dana pre = pocetak prvog dana).
+  3. zavrsavanje: rezervacija `ODOBRENO` sa `rezervacijaDo < danas` -> `ZAVRSENO`; potvrdjen termin `POTVRDJEN` / `POPUNJEN` sa `datumDo < danas` -> `ZAVRSEN`.
 - Svaka stavka ide u svojoj transakciji (`BookingJobs`), a greska jedne se loguje i ne zaustavlja ostale; sledeci prolaz pokusava ponovo.
 - Svaki korak ponovo proverava stanje (status, rok, datum), jer lista id-jeva moze da zastari. Dve instance koje rade isti korak zaustavlja lock termina i `@Version` na rezervaciji.
 - ShedLock: kasnije, uz Flyway (treba mu tabela). Do tada je dvostruko pokretanje bezbedno zbog provera iznad.
@@ -418,7 +421,7 @@ Dodati `@Version` na:
 
 - `Rezervacija` (vec dodato)
 - `Usluga` (vec dodato; stiti `ocena` / `brojRecenzija` pri istovremenim recenzijama)
-- `Placanje`
+- `Placanje` (vec dodato)
 - `TerminTure` (vec dodato; stiti `brPrijavljenih` od overbookinga)
 
 Minimum obavezno: `Rezervacija` (konkurentni update statusa) i `TerminTure`.
@@ -450,11 +453,11 @@ Sledece:
    - [x] otkazivanje (gost, domacin, ceo termin ture) i refund; otkazuje se samo pre dana pocetka (`BOOKING_ALREADY_STARTED`)
    - [x] pauziranje i brisanje usluge (9.3)
 5. [x] Scheduler: istek rezervacija, minimum za termine, zavrsavanje (sekcija 8). Uz to: domacin potvrdjuje svaku rezervaciju, rokovi do pocetka (sekcije 1, 8).
-6. [x] Mejlovi preko dogadjaja (sekcija 14): za sada se samo upisuju u outbox `EmailMessage` (`PENDING`); slanje preko provajdera na kraju.
+6. [x] Mejlovi preko dogadjaja (sekcija 14): upisuju se u outbox `EmailMessage` u istoj transakciji i salju preko Resend-a odmah posle commit-a.
 7. [x] Recenzije (preracun `rating` / `reviewCount`, odgovor domacina, uklanjanje od strane admina), omiljene, nedostupni periodi, prijava recenzije adminu (`ReviewReport`: korisnik prijavljuje, admin uklanja recenziju ili odbacuje prijave).
    - [x] Admin pregled: korisnici (lista, detalji), sve rezervacije sa uplatama, otkazivanja domacina (9.4).
    - [x] Blokada korisnika (vazi odmah, i za vec izdate tokene), admin uklanja uslugu (`UKLONJENA_ADMIN`), brisanje usluge bez otkazivanja rezervacija (9.3). Oglasi blokiranog domacina nisu u pretrazi i ne primaju nove rezervacije; admin otkazuje bilo koju aktivnu rezervaciju (`OTKAZANO_ADMIN`, povrat po izboru admina). Brisanje naloga (odluka tima): anonimizacija; korisnik ne moze dok ima aktivnih rezervacija, a admin ih otkazuje (`OTKAZANO_ADMIN`, 100% povrata) i zabranjuje ponovnu registraciju tim emailom. Penali i dalje rucno (9.4).
-8. Kasnije: Flyway (`EXCLUDE`, `lower(email)`), Stripe (sekcija 7), slanje mejlova iz outbox-a (provajder), penali.
+8. Kasnije: Flyway (`EXCLUDE`, `lower(email)`), Stripe (sekcija 7), automatsko ponovno slanje neposlatih mejlova, penali.
 
 Testovi uz svaki korak:
 
@@ -487,9 +490,9 @@ Obrazac:
 | `TourDateCancelled` (minimum nije skupljen / vlasnik otkazao) | svi gosti termina |
 | `ListingApproved`, `ListingRejected` | vlasnik |
 
-Implementacija (odluka: provajder na kraju, Mailchimp se placa): umesto `@Async` + `AFTER_COMMIT` listener je `BEFORE_COMMIT` i upisuje mejl u tabelu `email_message` u istoj transakciji (outbox odmah, ne kasnije). Slanje = buduci scheduler nad `PENDING` redovima. `BookingStatusChangedEvent` (iz/u status) pokriva odobravanje, odbijanje, istek, uplatu i otkazivanje; otkazan termin ture salje mejl svakom gostu kroz otkazivanje njegove rezervacije (`CANCELLED_BY_OWNER` / `CANCELLED_MIN_NOT_REACHED`). Dodato: uklanjanje oglasa (`REMOVED_BY_ADMIN`) -> vlasnik.
+Implementacija: umesto `@Async` + `AFTER_COMMIT` listener je `BEFORE_COMMIT` i upisuje mejl u tabelu `email_message` u istoj transakciji (outbox). Slanje: odmah posle commit-a, u pozadini, preko Resend-a (`EmailOutbox`, `EmailDispatcher`); neuspeo mejl je `FAILED`, admin ga salje ponovo. `TourDateConfirmed` objavljuje scheduler u roku za minimum (5.1), ne prijava. `BookingStatusChangedEvent` (iz/u status) pokriva odobravanje, odbijanje, istek, uplatu i otkazivanje; otkazan termin ture salje mejl svakom gostu kroz otkazivanje njegove rezervacije (`CANCELLED_BY_OWNER` / `CANCELLED_MIN_NOT_REACHED`). Dodato: uklanjanje oglasa (`REMOVED_BY_ADMIN`) -> vlasnik.
 
-Ogranicenje: ako aplikacija padne izmedju commita i slanja, mejl se gubi (prihvatljivo za MVP). Kasnije: **outbox** tabela `email_outbox` upisana u istoj transakciji + scheduler koji salje i ponavlja.
+Ogranicenje: ako aplikacija padne izmedju commita i slanja, mejl ostaje `PENDING` dok ga admin ne posalje ponovo (nema automatskog ponavljanja). Kasnije: scheduler koji ponovo salje `PENDING` / `FAILED`.
 
 ## 15) Repozitorijumi
 
@@ -497,7 +500,7 @@ Paket `com.villagebooker.repo`, naziv `XxxRepo`. Metode se dodaju kad ih servis 
 
 | Repo | Za sta |
 |---|---|
-| `UserRepo` | login / registracija po email-u (`IgnoreCase`) |
+| `UserRepo` | login / registracija po email-u (email se cuva malim slovima, tacno poredjenje, ne `IgnoreCase`), stanje za JWT filter (`findAuthStateById`) |
 | `ListingRepo` | `findByIdForUpdate` (lock, 5.0), javna lista po statusu, "moje usluge" bez `DELETED`, `JpaSpecificationExecutor` za pretragu sa filterima |
 | `AccommodationRepo`, `TourRepo` | CRUD po podtipu |
 | `TourDateRepo` | `findByIdForUpdate` (lock, 5.1), termini ture (svi / samo `OPEN`+`CONFIRMED` za goste), scheduler: prosao `minGuestsDeadline`, zavrseni termini |

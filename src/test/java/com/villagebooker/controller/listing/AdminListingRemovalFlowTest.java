@@ -128,6 +128,21 @@ class AdminListingRemovalFlowTest {
         assertThat(last.getChangedBy().getRole().name()).isEqualTo("ADMIN");
     }
 
+    // a removed listing takes no new bookings, so a request still waiting is not approved either (it expires)
+    @Test
+    void hostCannotApproveARequestOfARemovedListing() throws Exception {
+        Long listingId = approved(support.createAccommodation(owner));
+        Long request = bookings.book(guest, listingId, d, d.plusDays(2), 2);
+        remove(listingId, "Fraud").andExpect(status().isOk());
+
+        bookings.approve(owner, request)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("LISTING_NOT_BOOKABLE"))
+                .andExpect(jsonPath("$.params.status").value("REMOVED_BY_ADMIN"));
+        assertThat(bookingRepo.findById(request).orElseThrow().getStatus())
+                .isEqualTo(BookingStatus.AWAITING_OWNER_APPROVAL);
+    }
+
     @Test
     void anyStatusExceptDeletedCanBeRemovedOnce() throws Exception {
         Long pending = support.createAccommodation(owner);

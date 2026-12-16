@@ -28,7 +28,7 @@ class JwtServiceTest {
 
         assertThat(token.expiresAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
         assertThat(jwtService.parse(token.token()))
-                .contains(new AuthUser(42L, "ana@example.com", Role.OWNER));
+                .contains(new JwtService.ParsedToken(42L, "ana@example.com", Role.OWNER, 0));
     }
 
     @Test

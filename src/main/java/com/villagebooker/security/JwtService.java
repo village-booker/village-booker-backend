@@ -26,6 +26,7 @@ public class JwtService {
 
     private static final String CLAIM_EMAIL = "email";
     private static final String CLAIM_ROLE = "role";
+    private static final String CLAIM_TOKEN_VERSION = "tv";
 
     private final SecretKey key;
     // a separate key, so a verification link can never be used as a login token (and the other way round)
@@ -48,6 +49,7 @@ public class JwtService {
                 .subject(user.getId().toString())
                 .claim(CLAIM_EMAIL, user.getEmail())
                 .claim(CLAIM_ROLE, user.getRole().name())
+                .claim(CLAIM_TOKEN_VERSION, user.getTokenVersion())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiresAt))
                 // algorithm is pinned: without it jjwt picks HS256/384/512 by key length
@@ -57,7 +59,7 @@ public class JwtService {
     }
 
     // empty if the token is malformed, tampered with, signed with another key or expired
-    public Optional<AuthUser> parse(String token) {
+    public Optional<ParsedToken> parse(String token) {
         try {
             Claims claims = Jwts.parser()
                     .verifyWith(key)
@@ -65,10 +67,11 @@ public class JwtService {
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
-            return Optional.of(new AuthUser(
+            return Optional.of(new ParsedToken(
                     Long.valueOf(claims.getSubject()),
                     claims.get(CLAIM_EMAIL, String.class),
-                    Role.valueOf(claims.get(CLAIM_ROLE, String.class))));
+                    Role.valueOf(claims.get(CLAIM_ROLE, String.class)),
+                    claims.get(CLAIM_TOKEN_VERSION, Integer.class)));
         } catch (JwtException | IllegalArgumentException | NullPointerException e) {
             return Optional.empty();
         }
@@ -117,5 +120,9 @@ public class JwtService {
     }
 
     public record VerifiedEmail(Long userId, String email) {
+    }
+
+    // role is what the token was issued with; JwtAuthFilter uses the one in the database
+    public record ParsedToken(Long userId, String email, Role role, int tokenVersion) {
     }
 }

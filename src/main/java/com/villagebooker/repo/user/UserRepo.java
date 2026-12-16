@@ -24,8 +24,12 @@ public interface UserRepo extends JpaRepository<User, Long>, JpaSpecificationExe
 
     boolean existsByBannedEmailHash(String bannedEmailHash);
 
-    @Query("select case when u.blockedAt is null then false else true end from User u where u.id = :id and u.deletedAt is null")
-    Optional<Boolean> findBlockedById(@Param("id") Long id);
+    // JwtAuthFilter, once per request with a token; empty for a deleted or unknown user
+    @Query("""
+            select new com.villagebooker.repo.user.AuthState(u.role, u.blockedAt, u.tokenVersion)
+            from User u where u.id = :id and u.deletedAt is null
+            """)
+    Optional<AuthState> findAuthStateById(@Param("id") Long id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from User u where u.id = :id")

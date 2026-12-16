@@ -23,7 +23,7 @@ class BookingScheduler {
     @Scheduled(fixedDelayString = "${app.booking.scheduler-delay}")
     void run() {
         each("expire booking", jobs.bookingsToExpire(), jobs::expire);
-        each("cancel tour date below minimum", jobs.datesPastMinimumDeadline(), jobs::cancelBelowMinimum);
+        each("settle the minimum of tour date", jobs.datesToSettle(), jobs::settleMinimum);
         each("complete booking", jobs.bookingsToComplete(), jobs::complete);
         each("complete tour date", jobs.datesToComplete(), jobs::completeDate);
     }

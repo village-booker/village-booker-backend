@@ -5,6 +5,7 @@ import com.villagebooker.common.exception.ConflictException;
 import com.villagebooker.common.exception.ErrorCode;
 import com.villagebooker.common.exception.NotFoundException;
 import com.villagebooker.common.time.AppTime;
+import com.villagebooker.config.BookingProperties;
 import com.villagebooker.dto.listing.UnavailablePeriodRequest;
 import com.villagebooker.dto.listing.UnavailablePeriodResponse;
 import com.villagebooker.enums.booking.BookingStatus;
@@ -31,12 +32,11 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class UnavailablePeriodService {
 
-    static final int MAX_DAYS_AHEAD = 365;
-
     private final UnavailablePeriodRepo unavailablePeriodRepo;
     private final ListingRepo listingRepo;
     private final BookingRepo bookingRepo;
     private final OwnerListingService ownerListingService;
+    private final BookingProperties bookingProperties;
     private final Clock clock;
 
     @Transactional
@@ -53,11 +53,12 @@ public class UnavailablePeriodService {
         LocalDate start = request.startDate();
         LocalDate end = request.endDate();
         LocalDate today = AppTime.today(clock);
-        if (end.isBefore(start) || start.isBefore(today) || end.isAfter(today.plusDays(MAX_DAYS_AHEAD))) {
+        int maxMonths = bookingProperties.maxMonthsAhead();
+        if (end.isBefore(start) || start.isBefore(today) || end.isAfter(today.plusMonths(maxMonths))) {
             throw new BadRequestException(ErrorCode.DATE_RANGE_INVALID,
                     "startDate must be today or later, endDate not before startDate and at most "
-                            + MAX_DAYS_AHEAD + " days ahead.",
-                    Map.of("maxDays", MAX_DAYS_AHEAD));
+                            + maxMonths + " months ahead.",
+                    Map.of("maxMonths", maxMonths));
         }
         if (bookingRepo.existsOverlapping(listingId, start, end, BookingStatus.ACTIVE)) {
             throw new ConflictException(ErrorCode.PERIOD_OVERLAPS_BOOKING,

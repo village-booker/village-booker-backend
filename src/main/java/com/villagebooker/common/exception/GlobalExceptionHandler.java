@@ -13,10 +13,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.validation.ObjectError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
@@ -98,6 +101,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             errors.putIfAbsent(error.getObjectName(), fieldError(error));
         }
 
+        return validationFailed(errors, request);
+    }
+
+    private static ResponseEntity<Object> validationFailed(Map<String, Object> errors, WebRequest request) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed.");
         problem.setProperty(CODE, ErrorCode.VALIDATION_FAILED);
         problem.setProperty(ERRORS, errors);
@@ -105,6 +112,41 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             problem.setInstance(URI.create(servletRequest.getRequest().getRequestURI()));
         }
         return ResponseEntity.badRequest().body(problem);
+    }
+
+    // Bean Validation on a @RequestParam / @PathVariable (e.g. @Size on a list): same shape as above, keyed by the
+    // parameter name
+    @Override
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException ex,
+                                                                            HttpHeaders headers,
+                                                                            HttpStatusCode status,
+                                                                            WebRequest request) {
+        Map<String, Object> errors = new LinkedHashMap<>();
+        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
+            String name = result.getMethodParameter().getParameterName();
+            for (MessageSourceResolvable error : result.getResolvableErrors()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                String[] codes = error.getCodes();
+                entry.put(CODE, codes == null || codes.length == 0 ? null : codes[codes.length - 1]);
+                Map<String, Object> params = new LinkedHashMap<>();
+                try {
+                    result.unwrap(error, ConstraintViolation.class).getConstraintDescriptor().getAttributes()
+                            .forEach((key, value) -> {
+                                if (value instanceof Number) {
+                                    params.put((String) key, value);
+                                }
+                            });
+                } catch (IllegalArgumentException notAViolation) {
+                    // not from Bean Validation: no params
+                }
+                if (!params.isEmpty()) {
+                    entry.put(PARAMS, params);
+                }
+                entry.put("message", error.getDefaultMessage());
+                errors.putIfAbsent(name, entry);
+            }
+        }
+        return validationFailed(errors, request);
     }
 
     // every other standard Spring MVC error (malformed JSON, unknown route, wrong method...) passes through here

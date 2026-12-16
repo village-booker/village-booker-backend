@@ -1,6 +1,7 @@
 package com.villagebooker.controller.listing;
 
 import com.jayway.jsonpath.JsonPath;
+import com.villagebooker.common.time.AppTime;
 import com.villagebooker.config.TermsProperties;
 import com.villagebooker.enums.listing.ListingStatus;
 import com.villagebooker.model.ListingStatusHistory;
@@ -19,6 +20,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import static com.villagebooker.controller.listing.ListingTestSupport.ADMIN_CHANGE_REQUESTS;
@@ -237,6 +239,36 @@ class ChangeRequestFlowTest {
         approve(support.adminToken(), 999_999_999L)
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("CHANGE_REQUEST_NOT_FOUND"));
+    }
+
+    // team decision: a changed group size (or duration) counts only for dates created afterward
+    @Test
+    void approvedChangeOfATourKeepsTheExistingDatesAsTheyWere() throws Exception {
+        String owner = support.ownerToken();
+        String admin = support.adminToken();
+        Long listingId = approvedTour(owner, admin);
+        String dates = OWNER + "/tours/" + listingId + "/dates";
+        String old = LocalDate.now(AppTime.ZONE).plusDays(20).toString();
+        String later = LocalDate.now(AppTime.ZONE).plusDays(30).toString();
+        createDate(owner, dates, old).andExpect(jsonPath("$.maxGuests").value(12));
+
+        approve(admin, idOf(requestTourChange(owner, listingId, CHANGED_TOUR))).andExpect(status().isOk());
+        createDate(owner, dates, later).andExpect(jsonPath("$.maxGuests").value(10));
+
+        mvc.perform(get(dates).header(HttpHeaders.AUTHORIZATION, "Bearer " + owner))
+                .andExpect(jsonPath("$[0].startDate").value(old))
+                .andExpect(jsonPath("$[0].maxGuests").value(12))
+                .andExpect(jsonPath("$[0].freePlaces").value(12))
+                .andExpect(jsonPath("$[1].maxGuests").value(10));
+    }
+
+    private ResultActions createDate(String owner, String dates, String start) throws Exception {
+        return mvc.perform(post(dates)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"startDate\": \"%s\", \"startTime\": \"09:00\", \"minGuestsDeadlineDaysBefore\": 2}"
+                                .formatted(start)))
+                .andExpect(status().isCreated());
     }
 
     private Long approvedTour(String owner, String admin) throws Exception {

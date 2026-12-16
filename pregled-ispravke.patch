@@ -1,0 +1,2741 @@
+diff --git a/.env.example b/.env.example
+index 31f23d0..c959d2c 100644
+--- a/.env.example
++++ b/.env.example
+@@ -6,6 +6,8 @@ CLOUDINARY_CLOUD_NAME=
+ CLOUDINARY_API_KEY=
+ CLOUDINARY_API_SECRET=
+ PAYMENTS_SIMULATED=true
+-FRONTEND_URL=
++FRONTEND_URL=http://localhost:5173
+ API_MAIL=
++# MAIL_FROM: only with your own domain verified in Resend (left out = onboarding@resend.dev); an empty line would override the default
++# MAIL_FROM=Village Booker <noreply@your-domain.rs>
+ MAIL_REDIRECT_TO=
+diff --git a/CLAUDE.md b/CLAUDE.md
+index d53cd09..bcf24b6 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -32,8 +32,8 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - `repo`: Spring Data repository-ji (`repo.listing.ListingRepo`...). `FavoriteRepo` je u `repo.user` (omiljeni oglasi su lista korisnika).
+ - `enums`: po oblasti (`enums.listing.ListingStatus`, `enums.payment.PaymentMethod`...).
+ - `model`: JPA entiteti, bez podpaketa (`User`, `Listing` sa podklasama `Accommodation` i `Tour`, `TourDate`, `Booking`, `Payment`, `Review`, `ReviewReport`, `EmailMessage`, `PasswordResetToken`, `UnavailablePeriod`, `Favorite`, `Feature`, `ListingImage`, `ListingStatusHistory`, `ListingChangeRequest`).
+-- `security`: JWT i Spring Security infrastruktura (`JwtService`, `JwtAuthFilter`, `AuthUser`, `SecurityProblemHandler`).
+-- `config`: konfiguracija (`SecurityConfig`, `JwtProperties`, `TermsProperties`, `CloudinaryProperties`, `BookingProperties`, `PasswordResetProperties`, `EmailVerificationProperties`, `MailProperties`, `AsyncConfig`).
++- `security`: JWT i Spring Security infrastruktura (`JwtService`, `JwtAuthFilter`, `AuthUser`, `SecurityProblemHandler`, `RateLimitFilter`, `RateLimiter`).
++- `config`: konfiguracija (`SecurityConfig`, `JwtProperties`, `TermsProperties`, `CloudinaryProperties`, `BookingProperties`, `PasswordResetProperties`, `EmailVerificationProperties`, `MailProperties`, `AsyncConfig`, `SchedulingConfig`).
+ - `storage`: skladište slika iza interfejsa `ImageStorage` (`CloudinaryImageStorage`); servisi ne znaju za Cloudinary, pa se servis može zameniti jednom klasom. U testovima ga zamenjuje `FakeImageStorage` (`@Primary`, bez mreže).
+ - `mail`: slanje mejla iza interfejsa `EmailSender` (`ResendEmailSender`, postoji samo kad je ključ podešen). U testovima ga uvek zamenjuje `FakeEmailSender` (`@Primary`), i kad `.env` ima ključ.
+ - `common`: `bank` (`BankAccountNumber`), `hash` (`Sha256`), `exception` (`ErrorCode`, `ApiException` i njene podklase `NotFoundException`, `ConflictException`, `BadRequestException`, `ForbiddenException`, `GlobalExceptionHandler`) i `time` (`AppTime`, `Clock` bean).
+@@ -62,14 +62,16 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - Uloge: `USER` (gost), `OWNER` (domaćin), `ADMIN`. Hijerarhija u `SecurityConfig.roleHierarchy`: `OWNER > USER`, `ADMIN > USER` (admin nije domaćin). `hasRole('USER')` prolazi i za `OWNER` i `ADMIN`.
+ - Registracija uvek pravi `USER`; request DTO nema polje `role` i nikad ga ne sme imati. `USER -> OWNER` ide kroz "Postani domaćin": `POST /api/users/me/become-host` sa `bankAccount` i `acceptHostTerms: true`, vraća novi token (isti oblik kao login). Uloga se proverava iz baze, ne iz tokena: već domaćin -> 409, admin -> 403. Račun je srpski format `XXX-XXXXXXXXXXXXX-XX` sa kontrolnim brojem po modulu 97 (`common.bank.BankAccountNumber`); prima se i skraćen srednji deo ili 18 cifara bez crtica, a čuva se uvek pun oblik. Admin se postavlja ručno u bazi: `UPDATE app_user SET role = 'ADMIN' WHERE email = '...'`.
+ - Uslovi korišćenja: registracija traži `acceptTerms: true` i upisuje `termsVersion` / `termsAcceptedAt`; domaćin isto za `hostTermsVersion` / `hostTermsAcceptedAt`. Trenutne verzije su `app.terms.version` i `app.terms.host-version`.
+-- JWT (HS256, `JWT_SECRET` iz `.env`, trajanje `app.jwt.expiration`) nosi `sub` = id, `email`, `role`. Filter za svaki zahtev sa tokenom jednim upitom po id-ju proverava da li korisnik postoji i da li je blokiran (`UserRepo.findBlockedById`); uloga se i dalje čita iz tokena. U kontroleru: `@AuthenticationPrincipal AuthUser user`. Promena uloge važi tek sa novim tokenom.
++- JWT (HS256, `JWT_SECRET` iz `.env`, trajanje `app.jwt.expiration`) nosi `sub` = id, `email`, `role` i `tv` (`User.tokenVersion`). Filter za svaki zahtev sa tokenom jednim upitom po id-ju (`UserRepo.findAuthStateById`) čita ulogu, blokadu i verziju tokena: obrisan korisnik ili token sa starom verzijom -> kao bez tokena (401), blokiran -> 403. **Uloga se čita iz baze**, ne iz tokena, pa promena uloge (npr. ručno skidanje admina, "Postani domaćin") važi odmah i za stare tokene. U kontroleru: `@AuthenticationPrincipal AuthUser user`.
++- Poništavanje tokena: promena lozinke (`PUT /me/password`) i reset lozinke povećavaju `User.tokenVersion`, pa svi ranije izdati tokeni (drugi uređaji, ukraden token) odmah prestaju da važe. Promena lozinke vraća nov token (`AuthResponse`), frontend ga čuva umesto starog.
++- Ograničenje zahteva (`RateLimitFilter`, `app.rate-limit.enabled`, u testovima isključeno): po IP adresi u minuti `POST /api/auth/login` 10, `register` 5, `forgot-password` 5, `reset-password` 10, `verify-email` 20; preko toga 429 `TOO_MANY_REQUESTS` sa `Retry-After`. Brojač je u memoriji jedne instance (`RateLimiter`). IP je `request.getRemoteAddr()`: na deploy-u iza proksija mora biti adresa klijenta (forwarded zaglavlja samo od tog proksija), inače svi dele jedan limit.
+ - Javno: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/verify-email`; sve ostalo traži token. Nove javne rute se dodaju u `SecurityConfig`.
+ - Trajanje tokena 24h, bez refresh tokena; odjava = frontend briše token. CORS origin-i za produkciju se dodaju kad bude poznat domen.
+ - Lozinke: BCrypt (max 72 bajta), jačina `app.security.bcrypt-strength` (10; u testovima 4, a stari hash-evi važe i posle promene jer je jačina zapisana u njima). Login za nepostojeći email i pogrešnu lozinku vraća isti 401.
+ - BCrypt (`encode` / `matches`, ~100 ms) se nikad ne izvršava unutar `@Transactional` metode, jer bi za to vreme držao konekciju iz pool-a. Zato `AuthService.register` / `login` namerno nemaju `@Transactional`.
+ - Profil (`UserService`, `ProfileImageService`, `/api/users/me`, svaki prijavljen korisnik):
+     - `PUT /api/users/me` sa `firstName`, `lastName`, `phone` (prazan telefon = bez telefona); email se ne menja (tražio bi mejl za potvrdu).
+-    - `PUT /me/password` sa `currentPassword` i `newPassword` (204); pogrešna trenutna -> 400 `CURRENT_PASSWORD_INVALID`. Ranije izdati tokeni važe do isteka.
++    - `PUT /me/password` sa `currentPassword` i `newPassword` -> nov token (`AuthResponse`); ranije izdati tokeni odmah prestaju da važe. Pogrešna trenutna -> 400 `CURRENT_PASSWORD_INVALID`.
+     - `PUT /me/bank-account` (`hasRole('OWNER')`) sa `bankAccount` i `currentPassword` (da ukraden token ne preusmeri isplate); uloga se proverava i iz baze (403 `NOT_A_HOST`), ista provera računa kao "Postani domaćin". `UserResponse.bankAccount` vidi samo sam korisnik.
+     - `changePassword` i `updateBankAccount` nemaju `@Transactional` (BCrypt); upis ide u kratku transakciju preko `TransactionTemplate`.
+     - Slika profila: `PUT /me/image` (multipart, deo `file`, iste provere kao slike oglasa: `storage.ImageFiles`) zamenjuje staru, `DELETE /me/image`. Bez pregleda admina; admin uklanja neprikladnu sa `DELETE /api/admin/users/{id}/image`. Upload ide van transakcije, upis pod lockom korisnika (`UserRepo.findByIdForUpdate`), stari fajl se briše iz skladišta tek posle upisa; `User.imagePublicId` služi za brisanje.
+@@ -89,7 +91,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - Zaboravljena lozinka (`PasswordResetService`):
+     - `POST /api/auth/forgot-password` sa `email` uvek vraća 204 (da se ne otkrije koji email postoji). Za postojeći, neblokiran nalog pravi `PasswordResetToken` i upisuje mejl sa linkom `app.password-reset.link` + token (`FRONTEND_URL` u `.env`, frontend stranica `/reset-password?token=`) u `email_message`. Link važi `app.password-reset.timeout` (1h); novi link najviše jednom u `min-interval` (1 min), češći zahtevi se tiho preskaču.
+     - U bazi je samo SHA-256 tokena (`tokenHash`), sam token postoji samo u linku. Link ostaje i u telu reda u `email_message` (bez ključa za slanje odatle ga frontend čita pri testiranju); prihvaćeno, jer važi sat vremena i jednom.
+-    - `POST /api/auth/reset-password` sa `token` i `newPassword` (ista pravila kao registracija) -> 204. Nepostojeći, iskorišćen ili istekao link -> 400 `PASSWORD_RESET_TOKEN_INVALID`. BCrypt van transakcije, pa kratka transakcija pod lockom tokena; uspešna promena zatvara (`usedAt`) i sve ostale otvorene linkove korisnika. Ranije izdati JWT-ovi važe do isteka, kao i pri promeni lozinke.
++    - `POST /api/auth/reset-password` sa `token` i `newPassword` (ista pravila kao registracija) -> 204. Nepostojeći, iskorišćen ili istekao link -> 400 `PASSWORD_RESET_TOKEN_INVALID`. BCrypt van transakcije, pa kratka transakcija pod lockom tokena; uspešna promena zatvara (`usedAt`) i sve ostale otvorene linkove korisnika i poništava sve ranije izdate JWT-ove (`User.tokenVersion`), pa ko je imao nalog pre reseta odmah ga gubi.
+ - Email se uvek čuva i traži malim slovima (`AuthService` normalizuje), pa `UserRepo` koristi `findByEmail` / `existsByEmail`, ne `...IgnoreCase` (koji ne koristi indeks).
+ - Odluka: registracija sa već postojećim emailom vraća 409 "Email is already registered." (korisnik mora da zna zašto ne može da se registruje). Posledica: napadač može da proverava koji su emailovi registrovani. Prihvaćeno za MVP; ako bude potrebno, menja se u opšti odgovor + mejl vlasniku naloga.
+ - Korisnik koji više ne postoji u bazi sa starim tokenom dobija 401, kao bez tokena.
+@@ -97,7 +99,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ 
+ ## Oglasi (usluge)
+ 
+-- Rute: domaćin `/api/owner/listings` (`OwnerListingController`, `hasRole('OWNER')`), javna pretraga kasnije `/api/listings`, admin `/api/admin/listings`.
++- Rute: domaćin `/api/owner/listings` (`OwnerListingController`, `hasRole('OWNER')`), javna pretraga `/api/listings`, admin `/api/admin/listings`.
+ - Domaćin: `POST /accommodations`, `POST /tours` (novi oglas je uvek `PENDING`; `status`, `rating`, `reviewCount` nikad ne dolaze iz request-a), `GET` "moji oglasi" (sve osim `DELETED`, najnoviji prvi, `?page=&size=` do 100, odgovor `PageResponse`), `GET /{id}` (tuđi oglas -> 403 `NOT_LISTING_OWNER`, nepostojeći ili `DELETED` -> 404).
+ - Izmena: `PUT /accommodations/{id}`, `PUT /tours/{id}` (ceo oglas, isti request kao za kreiranje) samo dok je oglas `PENDING` (admin ga još nije video); drugi status -> 409 `LISTING_NOT_EDITABLE`, pogrešan tip -> 400 `LISTING_TYPE_MISMATCH`.
+ - Moderacija (`AdminListingController`, `/api/admin/listings`, `hasRole('ADMIN')`): `GET ?status=PENDING` (red čekanja, najstariji prvi), `GET /{id}` (oglas + podaci o domaćinu), `POST /{id}/approve`, `POST /{id}/reject` sa `reason`. Odluka samo nad `PENDING`, inače 409 `LISTING_NOT_PENDING`.
+@@ -106,14 +108,15 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+     - Najviše jedan zahtev na čekanju po oglasu (provera pod lockom oglasa), inače 409 `CHANGE_REQUEST_ALREADY_PENDING`; bez izmena 400 `NO_CHANGES`; `@Version` na zahtevu štiti od dva admina odjednom.
+     - Odobren zahtev za `REJECTED` oglas odobrava i oglas (`REJECTED -> APPROVED`, `rejectionReason` se briše): ispravka i ponovni pregled su jedna odluka.
+     - Novo polje koje domaćin sme da menja mora se dodati u `ListingFields`, inače ne može da se menja kroz zahtev.
++    - Izmena ture (`minGuests`, `maxGuests`, `durationDays`, `durationHours`) važi samo za termine napravljene posle nje (odluka tima): postojeći termini čuvaju svoj snimak (`TourDate.minGuests`, `maxGuests`, `durationHours`, `endDate`).
+ - Pauza i brisanje (`ListingLifecycleService`, spec 9.3), sve pod lockom oglasa kao kreiranje rezervacije:
+     - `POST /{id}/pause` (`APPROVED -> PAUSED_BY_OWNER`, inače 409 `LISTING_NOT_PAUSABLE`) i `POST /{id}/resume` (nazad u `APPROVED` bez admina, inače 409 `LISTING_NOT_PAUSED`). Pauziran oglas ne prima nove rezervacije i nije u pretrazi, a postojeće rezervacije teku dalje.
+-    - `DELETE /{id}` iz svakog statusa (i `REMOVED_BY_ADMIN`): brisanje nikad ne otkazuje rezervacije (odluka tima). Ako ima aktivnih rezervacija koje još nisu počele -> 409 `LISTING_HAS_ACTIVE_BOOKINGS` (`params.activeBookings`, `params.bookingIds`), ništa se ne menja; domaćin pauzira oglas i briše ga kad rezervacije prođu ili se reše sa adminom. Inače oglas postaje `DELETED`, a budući termini ture (tada bez aktivnih rezervacija) `CANCELLED`. Započet boravak ili tura ne smeta brisanju i normalno se završava.
++    - `DELETE /{id}` iz svakog statusa (i `REMOVED_BY_ADMIN`): brisanje nikad ne otkazuje rezervacije (odluka tima). Ako ima aktivnih rezervacija koje još nisu počele -> 409 `LISTING_HAS_ACTIVE_BOOKINGS` (`params.activeBookings`, `params.bookingIds`), ništa se ne menja; domaćin pauzira oglas i briše ga kad rezervacije prođu ili se reše sa adminom. Inače oglas postaje `DELETED`, budući termini ture (tada bez aktivnih rezervacija) `CANCELLED`, a slike se brišu (redovi odmah, fajlovi iz skladišta posle commit-a; obrisan oglas niko više ne vidi). Isto važi pri brisanju naloga. Započet boravak ili tura ne smeta brisanju i normalno se završava.
+     - Admin uklanja oglas (`POST /api/admin/listings/{id}/remove` sa `reason`, pod lockom oglasa) u bilo kom statusu osim `DELETED` / `REMOVED_BY_ADMIN` (409 `LISTING_ALREADY_REMOVED`): status `REMOVED_BY_ADMIN` (konačan) i `removalReason`. Oglas odmah nestaje iz pretrage i ne prima rezervacije, postojeće rezervacije važe i normalno se završavaju. Domaćin ga i dalje vidi sa razlogom, ali ništa ne dodaje (slike, karakteristike, termini, blokade -> 409 `LISTING_REMOVED`; zahtev za izmenu -> `CHANGE_REQUEST_NOT_ALLOWED`); sme da ga obriše.
+     - Zahtevi za izmenu i slike obrisanog ili uklonjenog oglasa (`ListingStatus.CLOSED`) ne prikazuju se u admin redovima čekanja.
+ - Krug: kreiranje -> `PENDING` (direktne izmene) -> `APPROVED` ili `REJECTED` (+ `rejectionReason`, domaćin ga vidi) -> dalje izmene samo kroz zahtev za izmenu.
+ - `ListingStatusHistory` beleži samo promene statusa (`oldStatus`, `newStatus`, `changedBy`, `reason`) preko `ListingStatusHistoryWriter`; sadržaj izmena je u `ListingChangeRequest`. Izmene `PENDING` oglasa se ne beleže.
+-- Request-ovi za smeštaj i turu (`AccommodationRequest`, `TourRequest`) su ravni JSON objekti i implementiraju zajednički interfejs `ListingRequest`, pa se zajednička pravila proveravaju jednom (`OwnerListingService.checkCommonRules`).
++- Request-ovi za smeštaj i turu (`AccommodationRequest`, `TourRequest`) su ravni JSON objekti i implementiraju zajednički interfejs `ListingRequest`, pa se zajednička pravila proveravaju jednom (`ListingRequests.check`).
+ - Pravila koja važe za sve oglase: `minGuests <= maxGuests`; smeštaj još `minGuests <= baseGuests <= maxGuests`. Otkazivanje: `FREE` traži `freeCancellationDays` i ne sme imati `refundPercentage`; `PARTIAL` traži `refundPercentage`, a `freeCancellationDays` je opcion; `NON_REFUNDABLE` nema ni jedno ni drugo. Kapara (`depositPercentage > 0`) nije dozvoljena uz `ON_SITE`.
+ - Trajanje ture: `durationDays` (1..60) uvek; jednodnevna tura (`durationDays = 1`) mora imati i `durationHours` (1..24, inače 400 `TOUR_DURATION_HOURS_REQUIRED`), višednevna ga ne sme imati (400 `TOUR_DURATION_HOURS_NOT_ALLOWED`) i meri se samo u danima. Isto važi za zahtev za izmenu; u bazi `CHECK` `chk_tour_duration_hours`.
+ - `ListingResponse` ima `accommodation` ili `tour` (tačno jedno popunjeno, prema `type`). `ListingSummaryResponse.price` je cena noćenja (smeštaj) ili cena po osobi (tura).
+@@ -125,11 +128,11 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - Upload traje sekundama, pa ide van transakcije (`ListingImageService` sa `TransactionTemplate`): kratka transakcija za proveru, upload, kratka transakcija sa lockom oglasa za upis. Ako upis ne uspe, fajl se briše iz skladišta; fajl se briše iz skladišta tek posle brisanja reda.
+ - Karakteristike i slike domaćin menja direktno u svakom statusu, bez zahteva za izmenu (karakteristike su iz admin kataloga). Zahtevi za izmenu važe samo za polja iz `ListingFields`.
+ - Pregled slika (`ListingImage.status`, enum `ImageStatus`): gosti vide samo `APPROVED` slike. Slika dodata javnom oglasu (`APPROVED`, `PAUSED_BY_OWNER`) je `PENDING` dok je admin ne pregleda (`/api/admin/images`: `GET ?status=PENDING`, `POST /{id}/approve`, `POST /{id}/reject` sa `reason`); slike oglasa koji još nije javan su odmah `APPROVED`, jer ih admin vidi pri pregledu samog oglasa. Odbijena slika se briše iz skladišta, a red ostaje (`REJECTED` + `rejectionReason`) da domaćin vidi razlog; ne računa se u limit od 15 i nije deo redosleda (ide na kraj), domaćin je briše iz liste. Admin može i da obriše bilo koju sliku (`DELETE /api/admin/listings/{id}/images/{imageId}`).
+-- Termini ture (`/api/owner/listings/tours/{tourId}/dates`): `POST` sa `startDate`, `startTime` (`LocalTime`, lokalno vreme polaska, `HH:mm`) i `minGuestsDeadlineDaysBefore` (0..30), `GET` (budući termini, po `startDate` pa `startTime`), `DELETE /{dateId}`. `endDate = startDate + durationDays - 1` (jednodnevna tura: `endDate = startDate`, kraj u satima je `startTime + durationHours` i ne čuva se); `minGuestsDeadline` = ponoć (Europe/Belgrade) na početku dana `startDate - minGuestsDeadlineDaysBefore`. Termin počinje najranije sutra, rok mora biti u budućnosti, jedna tura sme imati više termina istog dana (npr. 9:00 i 14:00), ali ne dva neotkazana sa istim `startDate` i `startTime` (409 `TOUR_DATE_ALREADY_EXISTS`). Termini istog dana se ne proveravaju na preklapanje: domaćin sam pazi da li stiže (npr. dve grupe sa dva vodiča). Postojeća baza: `start_time` je `NOT NULL`, pa pre pokretanja (ddl-auto ne dodaje NOT NULL kolonu u tabelu sa redovima) ide `ALTER TABLE tour_date ADD COLUMN start_time time; UPDATE tour_date SET start_time = '09:00'; ALTER TABLE tour_date ALTER COLUMN start_time SET NOT NULL;` (kasnije Flyway migracija). Brisanje samo bez gostiju (`bookedCount > 0` -> 409 `TOUR_DATE_HAS_BOOKINGS`); ako termin ima stare (otkazane/istekle) rezervacije, ne briše se nego postaje `CANCELLED`.
++- Termini ture (`/api/owner/listings/tours/{tourId}/dates`): `POST` sa `startDate`, `startTime` (`LocalTime`, lokalno vreme polaska, `HH:mm`) i `minGuestsDeadlineDaysBefore` (0..30), `GET` (budući termini, po `startDate` pa `startTime`), `DELETE /{dateId}`. `endDate = startDate + durationDays - 1` (jednodnevna tura: `endDate = startDate`, kraj je `endTime = startTime + durationHours`, izvodi se, `TourDate.getEndTime()`). Termin pri pravljenju dobija snimak ture: `minGuests`, `maxGuests`, `durationHours`; kapacitet, minimum i slobodna mesta (`freePlaces`) uvek se čitaju sa termina, ne sa ture; `minGuestsDeadline` = ponoć (Europe/Belgrade) na početku dana `startDate - minGuestsDeadlineDaysBefore`. Termin počinje najranije sutra i najkasnije `app.booking.max-months-ahead` (3) meseca unapred (400 `TOUR_DATE_TOO_FAR_AHEAD`, `params.maxMonths`), rok mora biti u budućnosti, jedna tura sme imati više termina istog dana (npr. 9:00 i 14:00), ali ne dva neotkazana sa istim `startDate` i `startTime` (409 `TOUR_DATE_ALREADY_EXISTS`). Termini istog dana se ne proveravaju na preklapanje: domaćin sam pazi da li stiže (npr. dve grupe sa dva vodiča). Nove `NOT NULL` kolone (`start_time`, `min_guests`, `max_guests` na `tour_date`) ddl-auto ne dodaje u tabelu sa redovima: posle ovakve izmene modela baza se pravi iznova (do Flyway-a). Brisanje samo bez gostiju (`bookedCount > 0` -> 409 `TOUR_DATE_HAS_BOOKINGS`); ako termin ima stare (otkazane/istekle) rezervacije, ne briše se nego postaje `CANCELLED`.
+ 
+ ## Nedostupni periodi
+ 
+-- Domaćin blokira noći smeštaja (`OwnerUnavailablePeriodController`, `/api/owner/listings/{listingId}/unavailable-periods`): `POST` sa `startDate`, `endDate` (zatvoren interval noći) i opcionim `reason` (vidi ga samo domaćin), `GET` (periodi koji nisu prošli), `DELETE /{periodId}`. Samo smeštaj; od danas do najviše 365 dana unapred.
++- Domaćin blokira noći smeštaja (`OwnerUnavailablePeriodController`, `/api/owner/listings/{listingId}/unavailable-periods`): `POST` sa `startDate`, `endDate` (zatvoren interval noći) i opcionim `reason` (vidi ga samo domaćin), `GET` (periodi koji nisu prošli), `DELETE /{periodId}`. Samo smeštaj; od danas do najviše `app.booking.max-months-ahead` (3) meseca unapred.
+ - Blokada ne sme da se preklopi sa aktivnom rezervacijom (409 `PERIOD_OVERLAPS_BOOKING`); provera je pod istim lockom oglasa kao kreiranje rezervacije (spec 5.0). Preklapanje sa drugom blokadom je dozvoljeno.
+ - Pretraga i kalendar za goste računaju blokirane noći kao zauzete.
+ 
+@@ -137,10 +140,10 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ 
+ - Javno, bez tokena (`PublicListingController`, `SecurityConfig`): `GET /api/listings` (pretraga), `GET /api/listings/{id}` (stranica oglasa), `GET /api/listings/{id}/availability?from=&to=` (kalendar smeštaja, podrazumevano godinu dana).
+ - Pretraga (`ListingSearchRequest`, svi filteri opcioni): `q` (naziv, mesto, opština), `type`, `guests`, `dateFrom`/`dateTo`, `minPrice`/`maxPrice`, `featureIds` (oglas mora imati sve), `sort` (`NEWEST`, `RATING`, `PRICE_ASC`, `PRICE_DESC`). Samo `APPROVED` oglasi domaćina koji nije blokiran. Kriterijumi su JPA `Specification` (`ListingSearchSpecs`); uslovi podtipa su podupiti, pa ista specifikacija radi i za `Listing` i za `Accommodation` / `Tour`.
+-- Datumi: smeštaj = dolazak / odlazak, noći `[dateFrom, dateTo - 1]` ne smeju se preklapati sa aktivnom rezervacijom (`BookingStatus.ACTIVE`) ni sa `UnavailablePeriod`. Tura = postoji termin `OPEN`/`CONFIRMED` koji počinje između `dateFrom` i `dateTo` i ima dovoljno slobodnih mesta; tura bez ijednog budućeg slobodnog termina se ne prikazuje. Period najviše 90 dana, `dateFrom` od danas.
++- Datumi: smeštaj = dolazak / odlazak, noći `[dateFrom, dateTo - 1]` ne smeju se preklapati sa aktivnom rezervacijom (`BookingStatus.ACTIVE`) ni sa `UnavailablePeriod`. Tura = postoji termin koji prima prijave (`TourDate.takesBookings`: počinje od sutra, `CONFIRMED` ili `OPEN` pre roka za minimum) između `dateFrom` i `dateTo` i ima dovoljno slobodnih mesta po kapacitetu termina; tura bez ijednog takvog termina se ne prikazuje. `guests` za smeštaj traži `minGuests <= guests <= maxGuests` oglasa, za turu slobodna mesta na terminu. Period najviše 90 dana, `dateFrom` od danas.
+ - Cena se filtrira i sortira samo uz `type` (cena noćenja i cena po osobi nisu uporedive), inače 400 `PRICE_FILTER_NEEDS_TYPE`; tada se pretražuje preko `AccommodationRepo` / `TourRepo`, jer samo tamo postoji polje cene za sortiranje. `RATING` stavlja oglase bez ocene na kraj (`ListingSearchSpecs.orderByRating`).
+ - Kartica (`ListingCardResponse`): `price` po noći / po osobi, `totalPrice` po formuli iz spec-a 1.3 (`ListingPrices`) kad pretraga ima dovoljno podataka, `mainImageUrl`. Glavne slike cele strane jednim upitom (`MainImages`): gost vidi samo `APPROVED`, domaćin i admin i `PENDING`.
+-- Stranica oglasa (`PublicListingResponse`): vidljiva za `APPROVED` i `PAUSED_BY_OWNER` (`bookable = false`, isto i za oglas blokiranog domaćina), samo odobrene slike, domaćin bez kontakt podataka (ime, slika, član od), budući termini ture sa slobodnim mestima.
++- Stranica oglasa (`PublicListingResponse`): vidljiva za `APPROVED` i `PAUSED_BY_OWNER` (`bookable = false`, isto i za oglas blokiranog domaćina), samo odobrene slike, domaćin bez kontakt podataka (ime, slika, član od), budući termini ture koji primaju prijave i imaju slobodnih mesta (`TourDateResponse`: `startTime`, `endTime`, `minGuests`, `maxGuests`, `freePlaces`, `confirmedAt`).
+ - Kalendar spaja rezervacije i blokirane noći u iste intervale, da gost ne vidi šta je šta.
+ 
+ ## Rezervacije (sažetak spec-a)
+@@ -149,13 +152,14 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - Smeštaj: pre provere dostupnosti zaključati red oglasa (`ListingRepo` metoda sa `PESSIMISTIC_WRITE`), proveriti i rezervacije i `UnavailablePeriod`, pa insert. Konflikt vraća HTTP 409.
+ - Ture: gost se prijavljuje na `TourDate`; kapacitet se menja pod lockom na terminu (`TourDateRepo` metoda sa `PESSIMISTIC_WRITE`).
+ - Lock oglasa: Hibernate 7 za JOINED nasleđivanje radi "follow-on locking" (prvo običan `select`, pa posebni `select ... for no key update` za `listing` i podtabelu). Ako je oglas već učitan u istoj transakciji, lock se ne izvršava, pa `findByIdForUpdate` mora biti prvo učitavanje oglasa u transakciji (zato `TourDateRepo.findTourIdById` vraća samo id). Dokaz da lock radi je `BookingConcurrencyTest`, ne flow testovi (oni rade u jednoj transakciji).
+-- Kreiranje (`BookingService`, `BookingController`, `/api/bookings`, `hasRole('USER')`): `POST /accommodations` sa `listingId`, `arrival`, `departure` (dan odlaska, kao u pretrazi), `guestCount`, `note`; čuvaju se noći `[arrival, departure - 1]`, dolazak najranije sutra, poslednja noć najviše 365 dana unapred. `POST /tours` sa `tourDateId`, `guestCount`, `note`; termin `OPEN`/`CONFIRMED` koji počinje najranije sutra. Oglas koji gost ne vidi (`PENDING`, `REJECTED`, `DELETED`) -> 404, `PAUSED_BY_OWNER` -> 409 `LISTING_NOT_BOOKABLE`, domaćin ne rezerviše svoj oglas (400 `CANNOT_BOOK_OWN_LISTING`).
++- Kreiranje (`BookingService`, `BookingController`, `/api/bookings`, `hasRole('USER')`): `POST /accommodations` sa `listingId`, `arrival`, `departure` (dan odlaska, kao u pretrazi), `guestCount`, `note`; čuvaju se noći `[arrival, departure - 1]`, dolazak najranije sutra, poslednja noć najviše `app.booking.max-months-ahead` (3) meseca unapred (`params.maxMonths`). `POST /tours` sa `tourDateId`, `guestCount`, `note`; termin mora da prima prijave (`TourDate.takesBookings`), inače 409 `TOUR_DATE_NOT_BOOKABLE`: `OPEN` termin posle roka za minimum čeka scheduler i ne prima nove prijave (one bi ušle u minimum koji se već odlučuje). Gost sme imati najviše `app.booking.max-pending-requests` (5) zahteva u `AWAITING_OWNER_APPROVAL` odjednom (409 `TOO_MANY_PENDING_BOOKINGS`, `params.max`), jer svaki do 24h drži noći ili mesta. Oglas koji gost ne vidi (`PENDING`, `REJECTED`, `DELETED`) -> 404, `PAUSED_BY_OWNER` -> 409 `LISTING_NOT_BOOKABLE`, domaćin ne rezerviše svoj oglas (400 `CANNOT_BOOK_OWN_LISTING`).
+ - Domaćin potvrđuje svaku rezervaciju (spec 1): početni status je uvek `AWAITING_OWNER_APPROVAL` (+24h, `app.booking.owner-approval-timeout`), a posle potvrde `AWAITING_PAYMENT` ako ima kaparu (+24h, `app.booking.payment-timeout`), inače `CONFIRMED` (`BookingTerms.afterApproval`). `requiresOwnerApproval` nije u API-ju; kolona ostaje (uvek `true`) do Flyway `V1`. Snimak uslova je u `BookingTerms.copy`.
+ - Rok (`BookingStatusChanger.expiresAt`) je `min(now + timeout, granica)`: granica je početak dana `startDate`; za turu, dok rok za minimum nije prošao, granica je `minGuestsDeadline`, da do roka svaki zahtev bude rešen.
+ - `BookingResponse` ima zatvoren interval `startDate`/`endDate`, `departureDate` (samo smeštaj, `endDate + 1`) i `depositAmount` (izvedeno: `Booking.getDepositAmount()`, `HALF_UP` na 2 decimale, `null` bez kapare).
+-- Statusi se menjaju samo kroz `BookingStatusChanger.moveTo`: proverava prelaz (`BookingTransitions`, tabela iz spec-a 3; nedozvoljen prelaz -> 409 `BOOKING_STATUS_INVALID`) i postavlja / briše `expiresAt`. Odobravanje i plaćanje posle `expiresAt` -> 409 `BOOKING_EXPIRED` (status ostaje dok ga scheduler ne prebaci u `EXPIRED`). Mesta na terminu ture menja samo `TourDateSeats` (`take` / `release`), pod lockom termina; `release` dobija trenutak oslobađanja (istek = `expiresAt`), pa zahtev koji istekne baš u roku za minimum vraća termin u `OPEN`.
++- Statusi se menjaju samo kroz `BookingStatusChanger.moveTo`: proverava prelaz (`BookingTransitions`, tabela iz spec-a 3; nedozvoljen prelaz -> 409 `BOOKING_STATUS_INVALID`) i postavlja / briše `expiresAt`. Odobravanje i plaćanje posle `expiresAt` -> 409 `BOOKING_EXPIRED` (status ostaje dok ga scheduler ne prebaci u `EXPIRED`). Mesta na terminu ture menja samo `TourDateSeats` (`take` / `release`), pod lockom termina. Status termina pre roka za minimum je `OPEN` (ili `FULL` dok su sva mesta zauzeta), i kad ima dovoljno prijava, jer se u `bookedCount` računaju i zahtevi koje domaćin još nije odobrio; minimum odlučuje scheduler u roku (`TourDate.confirmedAt`). Posle potvrde termin ostaje `CONFIRMED` (ili `FULL`) i kad padne ispod minimuma.
++- `BookingResponse` za turu ima i `startTime` i `endTime` (jednodnevna tura) sa termina.
+ - Gost: `GET /api/bookings` (svoje, najnovije prvo, `PageResponse`), `GET /api/bookings/{id}`. Tuđa rezervacija je 404 `BOOKING_NOT_FOUND`, i za gosta i za domaćina.
+-- Domaćin (`OwnerBookingController`, `/api/owner/bookings`, `hasRole('OWNER')`): `GET` sa opcionim `?status=&listingId=` (rezervacije njegovih oglasa, `OwnerBookingResponse` = rezervacija + gost sa kontaktom), `GET /{id}`, `POST /{id}/approve` (`AWAITING_OWNER_APPROVAL` -> `AWAITING_PAYMENT` ako ima kaparu, inače `CONFIRMED`), `POST /{id}/reject` sa opcionim `reason` (do 255, čuva se u `cancellationReason`, gost ga vidi). Odbijena tura vraća mesta.
++- Domaćin (`OwnerBookingController`, `/api/owner/bookings`, `hasRole('OWNER')`): `GET` sa opcionim `?status=&listingId=` (rezervacije njegovih oglasa, `OwnerBookingResponse` = rezervacija + gost sa kontaktom), `GET /{id}`, `POST /{id}/approve` (`AWAITING_OWNER_APPROVAL` -> `AWAITING_PAYMENT` ako ima kaparu, inače `CONFIRMED`; samo dok je oglas `APPROVED` ili `PAUSED_BY_OWNER`, za uklonjen ili obrisan 409 `LISTING_NOT_BOOKABLE`, pa takav zahtev ističe), `POST /{id}/reject` sa opcionim `reason` (do 255, čuva se u `cancellationReason`, gost ga vidi; upisuje i `cancelledAt`). Odbijena tura vraća mesta.
+ - Otkazivanje (`BookingCanceller`, koristi ga i otkazivanje termina; brisanje oglasa ne otkazuje rezervacije): dozvoljeno iz aktivnih statusa i samo pre dana početka (`today < startDate`, inače 409 `BOOKING_ALREADY_STARTED`; započet boravak admin otkazuje sa `cancelByAdmin`). Upisuje `cancelledAt` i razlog, tura vraća mesta (`TourDateSeats.release`), a povrat se računa po tabeli iz spec-a 3 (`Refunds`, samo polja sa rezervacije): domaćin ili nedovoljno prijava 100 %; gost pre `freeCancellationUntil` 100 %, posle `PARTIAL` -> `refundPercentage`, `FREE` / `NON_REFUNDABLE` 0. Osnovica su `SUCCEEDED` uplate; povrat se raspoređuje po uplatama redom (`refundAmount`, status `REFUNDED`). Dok nema provajdera povrat se samo upisuje. `amountDue` se pri otkazivanju ne menja.
+     - Gost: `GET /api/bookings/{id}/cancellation` (pregled: `paidAmount`, `refundAmount`, ništa se ne menja), `POST /api/bookings/{id}/cancel` sa opcionim `reason`.
+     - Domaćin: `POST /api/owner/bookings/{id}/cancel` sa obaveznim `reason` (za penale, spec 9.4); odgovor `CancellationResponse`.
+@@ -163,7 +167,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - Admin (`AdminBookingController`, `/api/admin/bookings`, `hasRole('ADMIN')`): `GET ?status=&listingId=&guestId=&ownerId=` (sve rezervacije, najnovije prvo, `AdminBookingResponse` = rezervacija + gost + domaćin sa kontaktom), `GET /{id}` (i uplate, `PaymentResponse`), `GET /owner-cancellations?months=` (spec 9.4: domaćini po broju `CANCELLED_BY_OWNER` sa `cancelledAt` od početka dana pre `months` meseci, 1..24, podrazumevano 6; najviše prvi). Penale admin rešava ručno.
+     - `POST /{id}/cancel` sa `reason` (obavezan, do 255) i `refundPercentage` (0..100, 2 decimale): bilo koja aktivna rezervacija -> `CANCELLED_BY_ADMIN`, i kad je boravak ili tura počela (započet boravak, rezervacije blokiranog domaćina). Povrat je izabrani procenat `SUCCEEDED` uplata (ne tabela iz spec-a 3), tura vraća mesta; ne računa se u otkazivanja domaćina. Odgovor `CancellationResponse`; već završena rezervacija -> 409 `BOOKING_STATUS_INVALID`. Mejl dobijaju i gost i domaćin.
+ - Plaćanje: provajder je otvorena odluka. Do tada `app.payments.simulated=true` (`PAYMENTS_SIMULATED` u `.env`, podrazumevano `false`) dodaje `POST /api/bookings/{id}/pay` (`SimulatedPaymentService`): gost "plati" kaparu (`Payment` `SUCCEEDED`, `DEPOSIT` ili `FULL` za 100 %), `amountDue` se umanjuje, rezervacija postaje `CONFIRMED`. Bez podešavanja ruta i servis ne postoje. Nikad uključeno u produkciji.
+-- Scheduler (spec 8): `BookingScheduler` na `app.booking.scheduler-delay` (`PT1M`), redom: istek (`EXPIRABLE` sa prošlim `expiresAt` -> `EXPIRED`, tura vraća mesta), minimum (termin `OPEN` posle `minGuestsDeadline` -> `CANCELLED`, aktivne rezervacije `CANCELLED_MIN_NOT_REACHED` sa 100 %, dozvoljeno i na dan početka), završavanje (`CONFIRMED` sa `endDate < today` -> `COMPLETED`, termin `CONFIRMED`/`FULL` posle `endDate` -> `COMPLETED`). Koraci su u `BookingJobs`: jedna stavka = jedna transakcija, svaka ponovo proverava stanje, greška jedne se loguje. ShedLock dolazi uz Flyway; do tada je dvostruko pokretanje bezbedno zbog provera, locka termina i `@Version`.
++- Scheduler (spec 8): `BookingScheduler` na `app.booking.scheduler-delay` (`PT1M`), redom: istek (`EXPIRABLE` sa prošlim `expiresAt` -> `EXPIRED`, tura vraća mesta), minimum (`BookingJobs.settleMinimum`, termin `OPEN`/`FULL` bez `confirmedAt` posle `minGuestsDeadline`: zahteve koji još čekaju proglasi `EXPIRED`, pa ako je `bookedCount >= minGuests` termin dobija `confirmedAt`, postaje `CONFIRMED` (`FULL` ostaje) i gosti dobijaju mejl o potvrdi; inače termin `CANCELLED`, aktivne rezervacije `CANCELLED_MIN_NOT_REACHED` sa 100 %, dozvoljeno i na dan početka), završavanje (`CONFIRMED` sa `endDate < today` -> `COMPLETED`, potvrđen termin `CONFIRMED`/`FULL` posle `endDate` -> `COMPLETED`). Koraci su u `BookingJobs`: jedna stavka = jedna transakcija, svaka ponovo proverava stanje, greška jedne se loguje. ShedLock dolazi uz Flyway; do tada je dvostruko pokretanje bezbedno zbog provera, locka termina i `@Version`.
+     - Svi testovi imaju ista podešavanja (`@SpringBootTest` + `@AutoConfigureMockMvc`, bez `properties`; `app.payments.simulated=true` je u test `application.properties`), pa Spring podiže jedan kontekst za sve. Klasa sa svojim podešavanjima (`SimulatedPaymentDisabledTest`) podiže još jedan; ne dodavati nove varijante bez potrebe.
+     - U testovima je isključen (`app.scheduling.enabled=false` u `src/test/resources/config/application.properties`, koji se učitava preko glavnog); testovi zovu korake iz `BookingJobs` direktno i "pomeraju vreme" upisom prošlih rokova i datuma.
+ - Statusi i prelazi su definisani u spec-u; ne uvoditi nove statuse bez izmene spec-a.
+@@ -180,12 +184,12 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ 
+ ## Mejlovi (spec 14)
+ 
+-- Servis u transakciji samo objavi događaj sa id-jevima (`service.notification`): `BookingCreatedEvent` (`BookingService.save`), `BookingStatusChangedEvent` (svaki `BookingStatusChanger.moveTo`, pa i scheduler i otkazivanje), `TourDateConfirmedEvent` (`OPEN` -> `CONFIRMED`/`FULL` pri prijavi), `ListingStatusChangedEvent` (`ListingStatusHistoryWriter`). Nova promena statusa koja ide kroz ova mesta automatski dobija događaj.
++- Servis u transakciji samo objavi događaj sa id-jevima (`service.notification`): `BookingCreatedEvent` (`BookingService.save`), `BookingStatusChangedEvent` (svaki `BookingStatusChanger.moveTo`, pa i scheduler i otkazivanje), `TourDateConfirmedEvent` (scheduler potvrdi termin u roku za minimum, `BookingJobs.settleMinimum`), `ListingStatusChangedEvent` (`ListingStatusHistoryWriter`). Nova promena statusa koja ide kroz ova mesta automatski dobija događaj.
+ - `NotificationListener` (`@TransactionalEventListener(BEFORE_COMMIT)`) upisuje mejlove u `EmailMessage` (outbox, spec 14) u istoj transakciji: vide konačno stanje (razlog, povrat), rollback ih briše, commit ih ne gubi. Pre pripreme ide `flush`, pa konflikt (`@Version`) pada sa istim izuzetkom kao pri commit-u; greška u pripremi teksta se samo loguje i ne poništava promenu, a greška baze poništava sve. Test koji commit-uje i sam briše korisnike mora prvo da obriše njihove `email_message` redove (`BookingConcurrencyTest.cleanUp`). Novi red je `PENDING` (`EmailStatus`: `PENDING`, `SENT`, `FAILED`).
+ - Slanje odmah posle akcije, bez schedulera: `EmailOutbox.add` (jedini ulaz u `email_message`, koriste ga `NotificationListener` i `PasswordResetService`) upiše mejlove u transakciji akcije i registruje `afterCommit`, a `EmailDispatcher.sendAll` (`@Async`, `AsyncConfig`) ih šalje u pozadini, jedan po jedan uz pauzu 600 ms (Resend: 2 zahteva u sekundi). Svaki mejl se čita i obeležava u svojoj kratkoj transakciji, a šalje van nje. Poslat -> `SENT` + `sentAt`; svaka greška -> `FAILED` (bez automatskog ponavljanja). Rollback -> ništa se ne šalje. Bez ključa mejl ostaje `PENDING`.
+ - Admin (`AdminEmailController`, `/api/admin/emails`, `hasRole('ADMIN')`): `GET ?status=&recipientId=` (najnoviji prvi, `AdminEmailResponse` bez tela, jer mejl za lozinku nosi važeći link), `POST /{id}/resend` šalje odmah ponovo `FAILED` ili `PENDING` mejl (`SENT` -> 409 `EMAIL_ALREADY_SENT`, nepostojeći -> 404 `EMAIL_NOT_FOUND`, slanje nije podešeno -> 409 `EMAIL_SENDING_DISABLED`).
+-- Ko dobija: nova rezervacija -> gost i domaćin; `AWAITING_PAYMENT`, `CONFIRMED`, `REJECTED`, `EXPIRED`, `CANCELLED_BY_OWNER`, `CANCELLED_MIN_NOT_REACHED` -> gost; `CANCELLED_BY_ADMIN` -> gost i domaćin; `CONFIRMED` posle uplate i `CANCELLED_BY_GUEST` -> domaćin; termin potvrđen -> svi gosti sa aktivnom rezervacijom na terminu; oglas odobren (iz `PENDING` / `REJECTED`), odbijen, uklonjen -> domaćin. Domaćinova pauza, nastavak i brisanje i `COMPLETED` ne šalju ništa.
+-- Tekstovi su u `MailTemplate` na oba jezika, po `User.language` primaoca (jezik u trenutku događaja); obični tekst, datumi `dd.MM.yyyy.`, iznosi u RSD. Red sa parametrom koji nema vrednost (razlog, napomena, povrat) se izostavlja.
++- Ko dobija: nova rezervacija -> gost i domaćin; `AWAITING_PAYMENT`, `CONFIRMED`, `REJECTED`, `EXPIRED`, `CANCELLED_BY_OWNER`, `CANCELLED_MIN_NOT_REACHED` -> gost; `CANCELLED_BY_ADMIN` -> gost i domaćin; `CONFIRMED` posle uplate i `CANCELLED_BY_GUEST` -> domaćin; termin potvrđen (u roku za minimum) -> svi gosti sa aktivnom rezervacijom na terminu; oglas odobren (iz `PENDING` / `REJECTED`), odbijen, uklonjen -> domaćin. Domaćinova pauza, nastavak i brisanje i `COMPLETED` ne šalju ništa.
++- Tekstovi su u `MailTemplate` na oba jezika, po `User.language` primaoca (jezik u trenutku događaja); obični tekst, datumi `dd.MM.yyyy.`, za turu i vreme polaska (i kraja za jednodnevnu), iznosi u RSD sa razdvajanjem hiljada (`5.000,00 RSD`, na engleskom `5,000.00 RSD`). Red sa parametrom koji nema vrednost (razlog, napomena, povrat) se izostavlja.
+ - Testovi se vraćaju (rollback), pa listener u njima ne radi sam: `NotificationFlowTest` proverava objavljene događaje (`@RecordApplicationEvents`), a mejlove gradi direktno preko `NotificationMails` i `NotificationListener`. `EmailDispatcherTest` zove `EmailDispatcher.send` direktno (slanje posle commit-a u testovima ne radi, osim u `BookingConcurrencyTest`, gde ide u `FakeEmailSender`).
+ 
+ ## Slojevi i API
+@@ -194,7 +198,7 @@ Podela po slojevima, a unutar sloja po oblasti. `controller`, `service`, `repo`,
+ - `@Transactional` na servisu; čitanja sa `readOnly = true`. Spoljni pozivi (email, plaćanje) ne idu unutar duge transakcije; email se šalje posle commit-a.
+ - Uloge se proveravaju sa `@PreAuthorize`, a vlasništvo (vlasnik menja samo svoj oglas) u servisu.
+ - Greške se vraćaju kao `ProblemDetail` iz jednog `@RestControllerAdvice` (`common.exception.GlobalExceptionHandler`). Servis baca `NotFoundException` (404), `ConflictException` (409), `BadRequestException` (400, prekršeno poslovno pravilo) ili `ForbiddenException` (403, nije vlasnik); ne pravi `ResponseEntity` sa greškom ručno. Detalji iz baze i stack trace idu samo u log, nikad klijentu.
+-- Jezik (dugme SR / EN): backend ne prevodi ništa, prevodi frontend. Zato svaka greška ima stabilan `code` iz enuma `ErrorCode` (`ApiException` je baza svih poslovnih izuzetaka: `new ConflictException(ErrorCode.X, "English detail")`, opciono i `params` za vrednosti u prevedenom tekstu). `detail` je na engleskom i služi programerima. Validacija vraća `errors: {polje: {code: "Size", params: {min, max}, message}}`, gde je `code` ime anotacije. Novo poslovno pravilo = nov kod u `ErrorCode`; postojeći kod se ne preimenuje kad ga frontend koristi. Enumi (statusi i sl.) idu kao kodovi i frontend ih prevodi.
++- Jezik (dugme SR / EN): backend ne prevodi ništa, prevodi frontend. Zato svaka greška ima stabilan `code` iz enuma `ErrorCode` (`ApiException` je baza svih poslovnih izuzetaka: `new ConflictException(ErrorCode.X, "English detail")`, opciono i `params` za vrednosti u prevedenom tekstu). `detail` je na engleskom i služi programerima. Validacija vraća `errors: {polje: {code: "Size", params: {min, max}, message}}`, gde je `code` ime anotacije; isto i za anotacije na parametrima u URL-u (`@RequestParam`, ključ je ime parametra). Novo poslovno pravilo = nov kod u `ErrorCode`; postojeći kod se ne preimenuje kad ga frontend koristi. Enumi (statusi i sl.) idu kao kodovi i frontend ih prevodi.
+ - Izabrani jezik se čuva na korisniku (`User.language`, `SR` podrazumevano): opciono polje `language` pri registraciji, `PUT /api/users/me/language`, vraća se u `UserResponse`. Koristi se za mejlove i da bi izbor pratio korisnika na drugim uređajima. Sadržaj koji pišu korisnici (opisi oglasa, recenzije) se ne prevodi.
+ 
+ ## Redosled rada
+diff --git a/TODO_SPEC_REZERVACIJE_I_PLACANJA.md b/TODO_SPEC_REZERVACIJE_I_PLACANJA.md
+index 9e98941..c808504 100644
+--- a/TODO_SPEC_REZERVACIJE_I_PLACANJA.md
++++ b/TODO_SPEC_REZERVACIJE_I_PLACANJA.md
+@@ -156,7 +156,7 @@ ukupnaCena  = cena za noc * broj noci
+ - `OTKAZANO_ADMIN` (odluka tima, novembar 2026: admin resava ono sto gost i domacin ne mogu sami, npr. zapocet boravak ili rezervacije blokiranog domacina)
+ - `ZAVRSENO`
+ 
+-Za turu nema posebnog statusa "ceka minimum". Rezervacija je `ODOBRENO`, a da li ce se tura odrzati cita se iz `TerminTure.status` (`OTVOREN` = jos se ceka minimum, `POTVRDJEN`/`POPUNJEN` = sigurno).
++Za turu nema posebnog statusa "ceka minimum". Rezervacija je `ODOBRENO`, a da li ce se tura odrzati cita se iz `TerminTure.status` (`OTVOREN` = jos se ceka minimum, `POTVRDJEN` = sigurno; `POPUNJEN` je sigurno tek posle roka, `potvrdjenAt` / `confirmedAt` postavljen).
+ 
+ ### 2.2 StatusPlacanja
+ 
+@@ -271,12 +271,15 @@ Datum je zauzet ako se preklapa sa aktivnom rezervacijom **ili** sa `NedostupanP
+ - Invarijanta: `termin != null` => `termin.tura.id == usluga.id`.
+ - Datumi termina su zatvoreni: `datumDo = datumOd + tura.brojDana - 1`. Tura 12.10-13.10 (2 dana) se cuva kao `[12.10, 13.10]`; jednodnevna tura 12.10 kao `[12.10, 12.10]`.
+ - `minBrOsoba` / `maksBrOsoba` kod ture vaze za **ceo termin**, ne za jednu grupu.
++- Termin pri pravljenju dobija snimak ture: `minBrOsoba`, `maksBrOsoba`, trajanje u satima (`TourDate.minGuests`, `maxGuests`, `durationHours`). Izmena ture (zahtev za izmenu) vazi samo za termine napravljene posle nje (odluka tima, decembar 2026); kapacitet i minimum se uvek citaju sa termina.
+ - Kapacitet: u transakciji, uz `PESSIMISTIC_WRITE` lock na termin (`TourDateRepo.findByIdForUpdate`):
+-  - `brPrijavljenih + brOsoba > tura.maksBrOsoba` -> HTTP `409`
++  - `brPrijavljenih + brOsoba > termin.maksBrOsoba` -> HTTP `409`
+   - inace `brPrijavljenih += brOsoba`
+-  - `brPrijavljenih >= minBrOsoba` -> termin `POTVRDJEN`
+   - `brPrijavljenih == maksBrOsoba` -> termin `POPUNJEN`
+-- Otkazivanje / istek rezervacije: `brPrijavljenih -= brOsoba`, `POPUNJEN` -> `POTVRDJEN` (ili `OTVOREN` ako padne ispod minimuma pre `rokZaMin`).
++- Minimum se **ne** odlucuje pri prijavi (izmena, decembar 2026): u `brPrijavljenih` su i zahtevi koje vlasnik jos nije odobrio, pa bi termin bio "potvrdjen" (i gosti dobili mejl) pre nego sto je sigurno. Do `rokZaMin` termin je `OTVOREN` (ili `POPUNJEN`); u roku scheduler (sekcija 8) termin potvrdi (`POTVRDJEN`, `potvrdjenAt`, mejl gostima) ili otkaze.
++- Otkazivanje / istek rezervacije: `brPrijavljenih -= brOsoba`; pre roka `POPUNJEN` -> `OTVOREN`, posle potvrde `POPUNJEN` -> `POTVRDJEN` (potvrdjen termin ostaje potvrdjen i ispod minimuma).
++- `OTVOREN` termin kome je prosao `rokZaMin` ne prima nove prijave (ceka scheduler), i ne prikazuje se u pretrazi.
++- Termin pocinje najkasnije 3 meseca unapred (`app.booking.max-months-ahead`); isto vazi za poslednju noc rezervacije smestaja i za nedostupne periode.
+ - Kapacitet zauzimaju aktivni statusi: `CEKA_POTVRDU_VLASNIKA`, `CEKA_PLACANJE`, `ODOBRENO`.
+ - Termin sa prijavama se ne pomera; vlasnik ga otkazuje (`OTKAZAN` -> sve rezervacije `OTKAZANO_VLASNIK`, puni refund) i pravi novi.
+ - `rokZaMin` (`minGuestsDeadline`) zadaje vlasnik pri pravljenju termina kao broj dana pre pocetka (0..30): rok je ponoc (Europe/Belgrade) na pocetku dana `datumOd - brojDana`. Termin pocinje najranije sutra, a rok mora biti u buducnosti.
+@@ -315,8 +318,8 @@ Datum je zauzet ako se preklapa sa aktivnom rezervacijom **ili** sa `NedostupanP
+   1. istek: `WHERE status IN (EXPIRABLE) AND istice_u < now()` (indeks `idx_booking_status_expires`) -> `ISTEKLO`.
+      - Smestaj: noci se oslobadjaju same, jer overlap blokira samo aktivne statuse.
+      - Tura: umanjuje se `TerminTure.brPrijavljenih` (vidi 5.1). Mesta se oslobadjaju u trenutku `isticeU`, pa zahtev koji istekne bas u `rokZaMin` vraca termin u `OTVOREN` i ne racuna se u minimum.
+-  2. minimum: termin `OTVOREN` kome je prosao `rokZaMin` (`OTVOREN` znaci ispod minimuma) -> termin `OTKAZAN`, sve aktivne rezervacije `OTKAZANO_NEDOVOLJNO_PRIJAVA`, puni refund. Ovo otkazivanje sme i na dan pocetka ture (rok 0 dana pre = pocetak prvog dana).
+-  3. zavrsavanje: rezervacija `ODOBRENO` sa `rezervacijaDo < danas` -> `ZAVRSENO`; termin `POTVRDJEN` / `POPUNJEN` sa `datumDo < danas` -> `ZAVRSEN`.
++  2. minimum: termin `OTVOREN` / `POPUNJEN` bez `potvrdjenAt` kome je prosao `rokZaMin`: zahtevi koji jos cekaju -> `ISTEKLO` (ako ih korak 1 nije stigao), pa `brPrijavljenih >= minBrOsoba` -> `POTVRDJEN` (`POPUNJEN` ostaje), `potvrdjenAt`, mejl svim gostima termina; inace termin `OTKAZAN`, sve aktivne rezervacije `OTKAZANO_NEDOVOLJNO_PRIJAVA`, puni refund. Ovo otkazivanje sme i na dan pocetka ture (rok 0 dana pre = pocetak prvog dana).
++  3. zavrsavanje: rezervacija `ODOBRENO` sa `rezervacijaDo < danas` -> `ZAVRSENO`; potvrdjen termin `POTVRDJEN` / `POPUNJEN` sa `datumDo < danas` -> `ZAVRSEN`.
+ - Svaka stavka ide u svojoj transakciji (`BookingJobs`), a greska jedne se loguje i ne zaustavlja ostale; sledeci prolaz pokusava ponovo.
+ - Svaki korak ponovo proverava stanje (status, rok, datum), jer lista id-jeva moze da zastari. Dve instance koje rade isti korak zaustavlja lock termina i `@Version` na rezervaciji.
+ - ShedLock: kasnije, uz Flyway (treba mu tabela). Do tada je dvostruko pokretanje bezbedno zbog provera iznad.
+@@ -418,7 +421,7 @@ Dodati `@Version` na:
+ 
+ - `Rezervacija` (vec dodato)
+ - `Usluga` (vec dodato; stiti `ocena` / `brojRecenzija` pri istovremenim recenzijama)
+-- `Placanje`
++- `Placanje` (vec dodato)
+ - `TerminTure` (vec dodato; stiti `brPrijavljenih` od overbookinga)
+ 
+ Minimum obavezno: `Rezervacija` (konkurentni update statusa) i `TerminTure`.
+@@ -450,11 +453,11 @@ Sledece:
+    - [x] otkazivanje (gost, domacin, ceo termin ture) i refund; otkazuje se samo pre dana pocetka (`BOOKING_ALREADY_STARTED`)
+    - [x] pauziranje i brisanje usluge (9.3)
+ 5. [x] Scheduler: istek rezervacija, minimum za termine, zavrsavanje (sekcija 8). Uz to: domacin potvrdjuje svaku rezervaciju, rokovi do pocetka (sekcije 1, 8).
+-6. [x] Mejlovi preko dogadjaja (sekcija 14): za sada se samo upisuju u outbox `EmailMessage` (`PENDING`); slanje preko provajdera na kraju.
++6. [x] Mejlovi preko dogadjaja (sekcija 14): upisuju se u outbox `EmailMessage` u istoj transakciji i salju preko Resend-a odmah posle commit-a.
+ 7. [x] Recenzije (preracun `rating` / `reviewCount`, odgovor domacina, uklanjanje od strane admina), omiljene, nedostupni periodi, prijava recenzije adminu (`ReviewReport`: korisnik prijavljuje, admin uklanja recenziju ili odbacuje prijave).
+    - [x] Admin pregled: korisnici (lista, detalji), sve rezervacije sa uplatama, otkazivanja domacina (9.4).
+    - [x] Blokada korisnika (vazi odmah, i za vec izdate tokene), admin uklanja uslugu (`UKLONJENA_ADMIN`), brisanje usluge bez otkazivanja rezervacija (9.3). Oglasi blokiranog domacina nisu u pretrazi i ne primaju nove rezervacije; admin otkazuje bilo koju aktivnu rezervaciju (`OTKAZANO_ADMIN`, povrat po izboru admina). Brisanje naloga (odluka tima): anonimizacija; korisnik ne moze dok ima aktivnih rezervacija, a admin ih otkazuje (`OTKAZANO_ADMIN`, 100% povrata) i zabranjuje ponovnu registraciju tim emailom. Penali i dalje rucno (9.4).
+-8. Kasnije: Flyway (`EXCLUDE`, `lower(email)`), Stripe (sekcija 7), slanje mejlova iz outbox-a (provajder), penali.
++8. Kasnije: Flyway (`EXCLUDE`, `lower(email)`), Stripe (sekcija 7), automatsko ponovno slanje neposlatih mejlova, penali.
+ 
+ Testovi uz svaki korak:
+ 
+@@ -487,9 +490,9 @@ Obrazac:
+ | `TourDateCancelled` (minimum nije skupljen / vlasnik otkazao) | svi gosti termina |
+ | `ListingApproved`, `ListingRejected` | vlasnik |
+ 
+-Implementacija (odluka: provajder na kraju, Mailchimp se placa): umesto `@Async` + `AFTER_COMMIT` listener je `BEFORE_COMMIT` i upisuje mejl u tabelu `email_message` u istoj transakciji (outbox odmah, ne kasnije). Slanje = buduci scheduler nad `PENDING` redovima. `BookingStatusChangedEvent` (iz/u status) pokriva odobravanje, odbijanje, istek, uplatu i otkazivanje; otkazan termin ture salje mejl svakom gostu kroz otkazivanje njegove rezervacije (`CANCELLED_BY_OWNER` / `CANCELLED_MIN_NOT_REACHED`). Dodato: uklanjanje oglasa (`REMOVED_BY_ADMIN`) -> vlasnik.
++Implementacija: umesto `@Async` + `AFTER_COMMIT` listener je `BEFORE_COMMIT` i upisuje mejl u tabelu `email_message` u istoj transakciji (outbox). Slanje: odmah posle commit-a, u pozadini, preko Resend-a (`EmailOutbox`, `EmailDispatcher`); neuspeo mejl je `FAILED`, admin ga salje ponovo. `TourDateConfirmed` objavljuje scheduler u roku za minimum (5.1), ne prijava. `BookingStatusChangedEvent` (iz/u status) pokriva odobravanje, odbijanje, istek, uplatu i otkazivanje; otkazan termin ture salje mejl svakom gostu kroz otkazivanje njegove rezervacije (`CANCELLED_BY_OWNER` / `CANCELLED_MIN_NOT_REACHED`). Dodato: uklanjanje oglasa (`REMOVED_BY_ADMIN`) -> vlasnik.
+ 
+-Ogranicenje: ako aplikacija padne izmedju commita i slanja, mejl se gubi (prihvatljivo za MVP). Kasnije: **outbox** tabela `email_outbox` upisana u istoj transakciji + scheduler koji salje i ponavlja.
++Ogranicenje: ako aplikacija padne izmedju commita i slanja, mejl ostaje `PENDING` dok ga admin ne posalje ponovo (nema automatskog ponavljanja). Kasnije: scheduler koji ponovo salje `PENDING` / `FAILED`.
+ 
+ ## 15) Repozitorijumi
+ 
+@@ -497,7 +500,7 @@ Paket `com.villagebooker.repo`, naziv `XxxRepo`. Metode se dodaju kad ih servis
+ 
+ | Repo | Za sta |
+ |---|---|
+-| `UserRepo` | login / registracija po email-u (`IgnoreCase`) |
++| `UserRepo` | login / registracija po email-u (email se cuva malim slovima, tacno poredjenje, ne `IgnoreCase`), stanje za JWT filter (`findAuthStateById`) |
+ | `ListingRepo` | `findByIdForUpdate` (lock, 5.0), javna lista po statusu, "moje usluge" bez `DELETED`, `JpaSpecificationExecutor` za pretragu sa filterima |
+ | `AccommodationRepo`, `TourRepo` | CRUD po podtipu |
+ | `TourDateRepo` | `findByIdForUpdate` (lock, 5.1), termini ture (svi / samo `OPEN`+`CONFIRMED` za goste), scheduler: prosao `minGuestsDeadline`, zavrseni termini |
+diff --git a/ciscenje_test_podataka.sql b/ciscenje_test_podataka.sql
+index f3108c1..4ca2a10 100644
+--- a/ciscenje_test_podataka.sql
++++ b/ciscenje_test_podataka.sql
+@@ -15,6 +15,7 @@ create temp table tr on commit drop as
+     select id from review where booking_id in (select id from tb);
+ 
+ delete from email_message where recipient_id in (select id from tu);
++delete from password_reset_token where user_id in (select id from tu);
+ delete from review_report where review_id in (select id from tr)
+     or reporter_id in (select id from tu) or resolved_by in (select id from tu);
+ delete from review where id in (select id from tr);
+diff --git a/src/main/java/com/villagebooker/common/exception/ErrorCode.java b/src/main/java/com/villagebooker/common/exception/ErrorCode.java
+index 048ac96..2570549 100644
+--- a/src/main/java/com/villagebooker/common/exception/ErrorCode.java
++++ b/src/main/java/com/villagebooker/common/exception/ErrorCode.java
+@@ -17,6 +17,7 @@ public enum ErrorCode {
+     AUTHENTICATION_REQUIRED,
+     INVALID_CREDENTIALS,
+     ACCESS_DENIED,
++    TOO_MANY_REQUESTS,
+ 
+     // data and server
+     CONCURRENT_MODIFICATION,
+@@ -93,6 +94,7 @@ public enum ErrorCode {
+     TOUR_DATE_ALREADY_EXISTS,
+     TOUR_DATE_DEADLINE_PASSED,
+     TOUR_DATE_HAS_BOOKINGS,
++    TOUR_DATE_TOO_FAR_AHEAD,
+ 
+     // unavailable periods (owner blocks nights)
+     UNAVAILABLE_PERIOD_NOT_FOUND,
+@@ -111,6 +113,7 @@ public enum ErrorCode {
+     GUEST_COUNT_OUT_OF_RANGE,
+     DATES_NOT_AVAILABLE,
+     TOUR_DATE_NOT_BOOKABLE,
++    TOO_MANY_PENDING_BOOKINGS,
+     TOUR_DATE_CAPACITY_EXCEEDED,
+     BOOKING_STATUS_INVALID,
+     BOOKING_EXPIRED,
+diff --git a/src/main/java/com/villagebooker/common/exception/GlobalExceptionHandler.java b/src/main/java/com/villagebooker/common/exception/GlobalExceptionHandler.java
+index e174b67..033c925 100644
+--- a/src/main/java/com/villagebooker/common/exception/GlobalExceptionHandler.java
++++ b/src/main/java/com/villagebooker/common/exception/GlobalExceptionHandler.java
+@@ -13,10 +13,13 @@ import org.springframework.http.ResponseEntity;
+ import org.springframework.security.access.AccessDeniedException;
+ import org.springframework.security.authentication.BadCredentialsException;
+ import org.springframework.security.core.AuthenticationException;
++import org.springframework.context.MessageSourceResolvable;
+ import org.springframework.validation.FieldError;
++import org.springframework.validation.method.ParameterValidationResult;
+ import org.springframework.validation.ObjectError;
+ import org.springframework.web.bind.MethodArgumentNotValidException;
+ import org.springframework.web.bind.annotation.ExceptionHandler;
++import org.springframework.web.method.annotation.HandlerMethodValidationException;
+ import org.springframework.web.bind.annotation.RestControllerAdvice;
+ import org.springframework.web.context.request.ServletWebRequest;
+ import org.springframework.web.context.request.WebRequest;
+@@ -98,6 +101,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+             errors.putIfAbsent(error.getObjectName(), fieldError(error));
+         }
+ 
++        return validationFailed(errors, request);
++    }
++
++    private static ResponseEntity<Object> validationFailed(Map<String, Object> errors, WebRequest request) {
+         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed.");
+         problem.setProperty(CODE, ErrorCode.VALIDATION_FAILED);
+         problem.setProperty(ERRORS, errors);
+@@ -107,6 +114,41 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+         return ResponseEntity.badRequest().body(problem);
+     }
+ 
++    // Bean Validation on a @RequestParam / @PathVariable (e.g. @Size on a list): same shape as above, keyed by the
++    // parameter name
++    @Override
++    protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException ex,
++                                                                            HttpHeaders headers,
++                                                                            HttpStatusCode status,
++                                                                            WebRequest request) {
++        Map<String, Object> errors = new LinkedHashMap<>();
++        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
++            String name = result.getMethodParameter().getParameterName();
++            for (MessageSourceResolvable error : result.getResolvableErrors()) {
++                Map<String, Object> entry = new LinkedHashMap<>();
++                String[] codes = error.getCodes();
++                entry.put(CODE, codes == null || codes.length == 0 ? null : codes[codes.length - 1]);
++                Map<String, Object> params = new LinkedHashMap<>();
++                try {
++                    result.unwrap(error, ConstraintViolation.class).getConstraintDescriptor().getAttributes()
++                            .forEach((key, value) -> {
++                                if (value instanceof Number) {
++                                    params.put((String) key, value);
++                                }
++                            });
++                } catch (IllegalArgumentException notAViolation) {
++                    // not from Bean Validation: no params
++                }
++                if (!params.isEmpty()) {
++                    entry.put(PARAMS, params);
++                }
++                entry.put("message", error.getDefaultMessage());
++                errors.putIfAbsent(name, entry);
++            }
++        }
++        return validationFailed(errors, request);
++    }
++
+     // every other standard Spring MVC error (malformed JSON, unknown route, wrong method...) passes through here
+     @Override
+     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
+diff --git a/src/main/java/com/villagebooker/config/BookingProperties.java b/src/main/java/com/villagebooker/config/BookingProperties.java
+index 1726df7..529c95d 100644
+--- a/src/main/java/com/villagebooker/config/BookingProperties.java
++++ b/src/main/java/com/villagebooker/config/BookingProperties.java
+@@ -4,7 +4,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
+ 
+ import java.time.Duration;
+ 
+-// how long a booking may stay in a status that expires (spec 8): expiresAt = now + timeout
++// app.booking.*:
++// - how long a booking may stay in a status that expires (spec 8): expiresAt = now + timeout
++// - maxMonthsAhead: how far ahead a stay can be booked, a tour date created or nights blocked
++// - maxPendingRequests: requests one guest may have waiting for hosts at once (they hold dates and places for 24h)
+ @ConfigurationProperties(prefix = "app.booking")
+-public record BookingProperties(Duration ownerApprovalTimeout, Duration paymentTimeout) {
++public record BookingProperties(Duration ownerApprovalTimeout, Duration paymentTimeout, int maxMonthsAhead,
++                                int maxPendingRequests) {
+ }
+diff --git a/src/main/java/com/villagebooker/config/SecurityConfig.java b/src/main/java/com/villagebooker/config/SecurityConfig.java
+index 39e9b42..6448eb6 100644
+--- a/src/main/java/com/villagebooker/config/SecurityConfig.java
++++ b/src/main/java/com/villagebooker/config/SecurityConfig.java
+@@ -3,6 +3,8 @@ package com.villagebooker.config;
+ import com.villagebooker.repo.user.UserRepo;
+ import com.villagebooker.security.JwtAuthFilter;
+ import com.villagebooker.security.JwtService;
++import com.villagebooker.security.RateLimitFilter;
++import com.villagebooker.security.RateLimiter;
+ import com.villagebooker.security.SecurityProblemHandler;
+ import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.context.annotation.Bean;
+@@ -23,6 +25,8 @@ import org.springframework.web.cors.CorsConfiguration;
+ import org.springframework.web.cors.CorsConfigurationSource;
+ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+ 
++import java.time.Clock;
++import java.time.Duration;
+ import java.util.List;
+ 
+ @Configuration
+@@ -33,7 +37,10 @@ public class SecurityConfig {
+     public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                    JwtService jwtService,
+                                                    UserRepo userRepo,
+-                                                   SecurityProblemHandler problemHandler) throws Exception {
++                                                   SecurityProblemHandler problemHandler,
++                                                   Clock clock,
++                                                   @Value("${app.rate-limit.enabled:true}") boolean rateLimitEnabled)
++            throws Exception {
+         http
+                 // stateless JWT API: no session, no cookies, so no CSRF, form login or basic auth
+                 .csrf(AbstractHttpConfigurer::disable)
+@@ -54,6 +61,10 @@ public class SecurityConfig {
+                         .authenticationEntryPoint(problemHandler)
+                         .accessDeniedHandler(problemHandler))
+                 .addFilterBefore(new JwtAuthFilter(jwtService, userRepo, problemHandler), UsernamePasswordAuthenticationFilter.class);
++        if (rateLimitEnabled) {
++            http.addFilterBefore(new RateLimitFilter(new RateLimiter(clock, Duration.ofMinutes(1)), problemHandler),
++                    JwtAuthFilter.class);
++        }
+ 
+         return http.build();
+     }
+diff --git a/src/main/java/com/villagebooker/controller/user/UserController.java b/src/main/java/com/villagebooker/controller/user/UserController.java
+index ac739d1..2f7610a 100644
+--- a/src/main/java/com/villagebooker/controller/user/UserController.java
++++ b/src/main/java/com/villagebooker/controller/user/UserController.java
+@@ -73,11 +73,11 @@ public class UserController {
+         return userService.updateProfile(authUser.id(), request);
+     }
+ 
++    // earlier tokens stop working (other devices are logged out); the frontend keeps the new one from the answer
+     @PutMapping("/me/password")
+-    @ResponseStatus(HttpStatus.NO_CONTENT)
+-    public void changePassword(@AuthenticationPrincipal AuthUser authUser,
+-                               @Valid @RequestBody ChangePasswordRequest request) {
+-        userService.changePassword(authUser.id(), request);
++    public AuthResponse changePassword(@AuthenticationPrincipal AuthUser authUser,
++                                       @Valid @RequestBody ChangePasswordRequest request) {
++        return userService.changePassword(authUser.id(), request);
+     }
+ 
+     @PutMapping("/me/bank-account")
+diff --git a/src/main/java/com/villagebooker/dto/auth/LoginRequest.java b/src/main/java/com/villagebooker/dto/auth/LoginRequest.java
+index ce8fcb2..1138bdb 100644
+--- a/src/main/java/com/villagebooker/dto/auth/LoginRequest.java
++++ b/src/main/java/com/villagebooker/dto/auth/LoginRequest.java
+@@ -1,9 +1,10 @@
+ package com.villagebooker.dto.auth;
+ 
+ import jakarta.validation.constraints.NotBlank;
++import jakarta.validation.constraints.Size;
+ 
+ public record LoginRequest(
+-        @NotBlank String email,
+-        @NotBlank String password
++        @NotBlank @Size(max = 255) String email,
++        @NotBlank @Size(max = 72) String password
+ ) {
+ }
+diff --git a/src/main/java/com/villagebooker/dto/booking/BookingResponse.java b/src/main/java/com/villagebooker/dto/booking/BookingResponse.java
+index adc5453..e86541f 100644
+--- a/src/main/java/com/villagebooker/dto/booking/BookingResponse.java
++++ b/src/main/java/com/villagebooker/dto/booking/BookingResponse.java
+@@ -9,6 +9,7 @@ import com.villagebooker.model.Booking;
+ import java.math.BigDecimal;
+ import java.time.Instant;
+ import java.time.LocalDate;
++import java.time.LocalTime;
+ 
+ // closed interval [startDate, endDate]; departureDate = endDate + 1 for accommodation (last night + 1), null for a tour
+ public record BookingResponse(
+@@ -21,6 +22,9 @@ public record BookingResponse(
+         LocalDate startDate,
+         LocalDate endDate,
+         LocalDate departureDate,
++        // tour only: departure time on startDate; endTime only for a one-day tour (startTime + durationHours)
++        LocalTime startTime,
++        LocalTime endTime,
+         Integer guestCount,
+         BigDecimal totalPrice,
+         BigDecimal amountDue,
+@@ -43,6 +47,7 @@ public record BookingResponse(
+                 tour ? ListingType.TOUR : ListingType.ACCOMMODATION, booking.getListing().getName(),
+                 tour ? booking.getTourDate().getId() : null,
+                 booking.getStartDate(), booking.getEndDate(), tour ? null : booking.getEndDate().plusDays(1),
++                tour ? booking.getTourDate().getStartTime() : null, tour ? booking.getTourDate().getEndTime() : null,
+                 booking.getGuestCount(), booking.getTotalPrice(), booking.getAmountDue(),
+                 booking.getCancellationPolicy(), booking.getFreeCancellationUntil(), booking.getRefundPercentage(),
+                 booking.getDepositPercentage(), booking.getDepositAmount(), booking.getPaymentMethod(), booking.getNote(),
+diff --git a/src/main/java/com/villagebooker/dto/tour/TourDateResponse.java b/src/main/java/com/villagebooker/dto/tour/TourDateResponse.java
+index 780d784..bfaf2ce 100644
+--- a/src/main/java/com/villagebooker/dto/tour/TourDateResponse.java
++++ b/src/main/java/com/villagebooker/dto/tour/TourDateResponse.java
+@@ -7,21 +7,28 @@ import java.time.Instant;
+ import java.time.LocalDate;
+ import java.time.LocalTime;
+ 
+-// closed interval [startDate, endDate]; freePlaces = tour.maxGuests - bookedCount
++// closed interval [startDate, endDate]; endTime only for a one-day tour (startTime + durationHours).
++// minGuests / maxGuests are the date's own (the tour's values when the date was created).
++// status OPEN = the minimum is decided at minGuestsDeadline; CONFIRMED / FULL after confirmedAt = the tour takes place.
+ public record TourDateResponse(
+         Long id,
+         LocalDate startDate,
+         LocalTime startTime,
+         LocalDate endDate,
++        LocalTime endTime,
++        Integer durationHours,
+         TourDateStatus status,
++        Integer minGuests,
++        Integer maxGuests,
+         Integer bookedCount,
+         Integer freePlaces,
+-        Instant minGuestsDeadline
++        Instant minGuestsDeadline,
++        Instant confirmedAt
+ ) {
+ 
+     public static TourDateResponse from(TourDate date) {
+-        return new TourDateResponse(date.getId(), date.getStartDate(), date.getStartTime(), date.getEndDate(), date.getStatus(),
+-                date.getBookedCount(), date.getTour().getMaxGuests() - date.getBookedCount(),
+-                date.getMinGuestsDeadline());
++        return new TourDateResponse(date.getId(), date.getStartDate(), date.getStartTime(), date.getEndDate(),
++                date.getEndTime(), date.getDurationHours(), date.getStatus(), date.getMinGuests(), date.getMaxGuests(),
++                date.getBookedCount(), date.getFreePlaces(), date.getMinGuestsDeadline(), date.getConfirmedAt());
+     }
+ }
+diff --git a/src/main/java/com/villagebooker/model/Booking.java b/src/main/java/com/villagebooker/model/Booking.java
+index d05f982..6d155a8 100644
+--- a/src/main/java/com/villagebooker/model/Booking.java
++++ b/src/main/java/com/villagebooker/model/Booking.java
+@@ -30,7 +30,7 @@ import java.time.temporal.ChronoUnit;
+                 @CheckConstraint(name = "chk_booking_dates", constraint = "start_date <= end_date"),
+                 @CheckConstraint(name = "chk_booking_guest_count", constraint = "guest_count > 0"),
+                 @CheckConstraint(name = "chk_booking_total_price", constraint = "total_price >= 0"),
+-                @CheckConstraint(name = "chk_booking_amount_left", constraint = "amount_left BETWEEN 0 AND total_price"),
++                @CheckConstraint(name = "chk_booking_amount_due", constraint = "amount_due BETWEEN 0 AND total_price"),
+                 @CheckConstraint(name = "chk_booking_refund_percentage", constraint = "refund_percentage BETWEEN 0 AND 100"),
+                 @CheckConstraint(name = "chk_booking_deposit_percentage", constraint = "deposit_percentage BETWEEN 0 AND 100")
+         })
+@@ -50,7 +50,7 @@ public class Booking {
+     @Column(name = "total_price", precision = 19, scale = 2, nullable = false)
+     private BigDecimal totalPrice;
+ 
+-    @Column(name = "amount_left", precision = 19, scale = 2, nullable = false)
++    @Column(name = "amount_due", precision = 19, scale = 2, nullable = false)
+     private BigDecimal amountDue;
+ 
+     // closed interval [startDate, endDate]: accommodation = booked nights (check-out = endDate + 1), tour = tour days
+diff --git a/src/main/java/com/villagebooker/model/Payment.java b/src/main/java/com/villagebooker/model/Payment.java
+index c09af4c..d26e626 100644
+--- a/src/main/java/com/villagebooker/model/Payment.java
++++ b/src/main/java/com/villagebooker/model/Payment.java
+@@ -54,6 +54,11 @@ public class Payment {
+     @Column(name = "created_at", nullable = false, updatable = false)
+     private Instant createdAt;
+ 
++    // spec 11: a provider's webhook and a refund on the same payment at once -> the second fails with 409
++    @Version
++    @Column(name = "version")
++    private Long version;
++
+     @Enumerated(EnumType.STRING)
+     @Column(name = "channel", nullable = false)
+     private PaymentChannel channel;
+diff --git a/src/main/java/com/villagebooker/model/TourDate.java b/src/main/java/com/villagebooker/model/TourDate.java
+index 17d4f7f..2d2b756 100644
+--- a/src/main/java/com/villagebooker/model/TourDate.java
++++ b/src/main/java/com/villagebooker/model/TourDate.java
+@@ -20,7 +20,8 @@ import java.time.LocalTime;
+         },
+         check = {
+                 @CheckConstraint(name = "chk_tour_date_dates", constraint = "start_date <= end_date"),
+-                @CheckConstraint(name = "chk_tour_date_booked_count", constraint = "booked_count >= 0")
++                @CheckConstraint(name = "chk_tour_date_booked_count", constraint = "booked_count >= 0"),
++                @CheckConstraint(name = "chk_tour_date_guests", constraint = "min_guests > 0 AND min_guests <= max_guests")
+         })
+ @AllArgsConstructor
+ @NoArgsConstructor
+@@ -41,6 +42,17 @@ public class TourDate {
+     @Column(name = "start_time", nullable = false)
+     private LocalTime startTime;
+ 
++    // Snapshot of the tour when the date was created: a later change request changes only new dates (team decision)
++    @Column(name = "min_guests", nullable = false)
++    private Integer minGuests;
++
++    @Column(name = "max_guests", nullable = false)
++    private Integer maxGuests;
++
++    // one-day tour only, as on Tour
++    @Column(name = "duration_hours")
++    private Integer durationHours;
++
+     @Column(name = "booked_count", nullable = false)
+     private Integer bookedCount = 0;
+ 
+@@ -52,6 +64,11 @@ public class TourDate {
+     @Column(name = "min_guests_deadline", nullable = false)
+     private Instant minGuestsDeadline;
+ 
++    // Set by the scheduler at minGuestsDeadline when the minimum was reached. Until then the date is OPEN (or FULL)
++    // even with enough guests, because requests the host has not approved yet count in bookedCount.
++    @Column(name = "confirmed_at")
++    private Instant confirmedAt;
++
+     @Version
+     @Column(name = "version")
+     private Long version;
+@@ -59,4 +76,24 @@ public class TourDate {
+     @ManyToOne(fetch = FetchType.LAZY)
+     @JoinColumn(name = "tour_id", nullable = false)
+     private Tour tour;
++
++    // end of a one-day tour (startTime + durationHours); null for a tour measured in days
++    public LocalTime getEndTime() {
++        return durationHours == null ? null : startTime.plusHours(durationHours);
++    }
++
++    // Starts tomorrow or later and still takes guests. An OPEN date past its deadline only waits for the scheduler
++    // to confirm or cancel it, so it takes no new requests (they would count in a minimum that is already decided).
++    // Same rule in ListingSearchSpecs for the search.
++    public boolean takesBookings(LocalDate today, Instant now) {
++        if (!startDate.isAfter(today)) {
++            return false;
++        }
++        return status == TourDateStatus.CONFIRMED
++                || (status == TourDateStatus.OPEN && minGuestsDeadline.isAfter(now));
++    }
++
++    public int getFreePlaces() {
++        return maxGuests - bookedCount;
++    }
+ }
+diff --git a/src/main/java/com/villagebooker/model/User.java b/src/main/java/com/villagebooker/model/User.java
+index 5115d26..0722be3 100644
+--- a/src/main/java/com/villagebooker/model/User.java
++++ b/src/main/java/com/villagebooker/model/User.java
+@@ -93,6 +93,12 @@ public class User {
+     @Column(name = "email_verified_at")
+     private Instant emailVerifiedAt;
+ 
++    // Goes into every login token (JwtService) and must match (JwtAuthFilter): raised when the password is changed or
++    // reset, so every token issued before, a stolen one too, stops working at once.
++    @ColumnDefault("0")
++    @Column(name = "token_version", nullable = false)
++    private int tokenVersion;
++
+     @Column(name = "deleted_at")
+     private Instant deletedAt;
+ 
+diff --git a/src/main/java/com/villagebooker/repo/booking/BookingRepo.java b/src/main/java/com/villagebooker/repo/booking/BookingRepo.java
+index 525a4e9..6eca70f 100644
+--- a/src/main/java/com/villagebooker/repo/booking/BookingRepo.java
++++ b/src/main/java/com/villagebooker/repo/booking/BookingRepo.java
+@@ -21,21 +21,20 @@ import java.util.Optional;
+ // JpaSpecificationExecutor: the owner's and the admin's lists with optional filters (status, listing, guest, owner)
+ public interface BookingRepo extends JpaRepository<Booking, Long>, JpaSpecificationExecutor<Booking> {
+ 
+-    // listing (and guest) loaded in the same query, otherwise mapping to DTO makes N+1 queries
+-    @EntityGraph(attributePaths = "listing")
++    // listing (guest, tour date) loaded in the same query, otherwise mapping to DTO makes N+1 queries
++    @EntityGraph(attributePaths = {"listing", "tourDate"})
+     Page<Booking> findByGuestId(Long guestId, Pageable pageable);
+ 
+-    @EntityGraph(attributePaths = {"listing", "guest"})
+-    Page<Booking> findByListingOwnerId(Long ownerId, Pageable pageable);
+-
+     // listing.owner for the admin's list (for the host's own list it is the host, one row)
+     @Override
+-    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest"})
++    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest", "tourDate"})
+     Page<Booking> findAll(Specification<Booking> spec, Pageable pageable);
+ 
+-    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest"})
++    @EntityGraph(attributePaths = {"listing", "listing.owner", "guest", "tourDate"})
+     Optional<Booking> findWithPartiesById(Long id);
+ 
++    // no tourDate here and below: cancelling then locks the date, and that query must be its first load
++    // (BookingCanceller.releasePlaces)
+     @EntityGraph(attributePaths = "listing")
+     Optional<Booking> findByIdAndGuestId(Long id, Long guestId);
+ 
+@@ -86,12 +85,14 @@ public interface BookingRepo extends JpaRepository<Booking, Long>, JpaSpecificat
+     // any booking (also cancelled / expired) on a tour date: then the date is cancelled instead of deleted
+     boolean existsByTourDateId(Long tourDateId);
+ 
+-    // bookings of a listing that have not begun yet (deleting the listing cancels them)
++    // active bookings of a listing that have not begun yet (they block deleting it, spec 9.3)
+     List<Booking> findByListingIdAndStatusInAndStartDateAfterOrderByStartDate(
+             Long listingId, Collection<BookingStatus> statuses, LocalDate today);
+ 
+     long countByGuestId(Long guestId);
+ 
++    long countByGuestIdAndStatus(Long guestId, BookingStatus status);
++
+     List<Booking> findByGuestIdAndStatusIn(Long guestId, Collection<BookingStatus> statuses);
+ 
+     List<Booking> findByListingOwnerIdAndStatusIn(Long ownerId, Collection<BookingStatus> statuses);
+diff --git a/src/main/java/com/villagebooker/repo/listing/ListingImageRepo.java b/src/main/java/com/villagebooker/repo/listing/ListingImageRepo.java
+index ec30a23..e043d64 100644
+--- a/src/main/java/com/villagebooker/repo/listing/ListingImageRepo.java
++++ b/src/main/java/com/villagebooker/repo/listing/ListingImageRepo.java
+@@ -15,8 +15,6 @@ import java.util.List;
+ 
+ public interface ListingImageRepo extends JpaRepository<ListingImage, Long> {
+ 
+-    List<ListingImage> findByListingIdOrderBySortOrder(Long listingId);
+-
+     // main image (lowest sortOrder among the given statuses) of every listing on a page, in one query instead of N
+     @Query("""
+             select i.listing.id as listingId, i.url as url
+diff --git a/src/main/java/com/villagebooker/repo/listing/UnavailablePeriodRepo.java b/src/main/java/com/villagebooker/repo/listing/UnavailablePeriodRepo.java
+index fc750c1..ed92dcb 100644
+--- a/src/main/java/com/villagebooker/repo/listing/UnavailablePeriodRepo.java
++++ b/src/main/java/com/villagebooker/repo/listing/UnavailablePeriodRepo.java
+@@ -10,8 +10,6 @@ import java.util.List;
+ 
+ public interface UnavailablePeriodRepo extends JpaRepository<UnavailablePeriod, Long> {
+ 
+-    List<UnavailablePeriod> findByListingIdOrderByStartDate(Long listingId);
+-
+     List<UnavailablePeriod> findByListingIdAndEndDateGreaterThanEqualOrderByStartDate(Long listingId, LocalDate date);
+ 
+     @Query("""
+diff --git a/src/main/java/com/villagebooker/repo/tour/TourDateRepo.java b/src/main/java/com/villagebooker/repo/tour/TourDateRepo.java
+index a34e442..876764f 100644
+--- a/src/main/java/com/villagebooker/repo/tour/TourDateRepo.java
++++ b/src/main/java/com/villagebooker/repo/tour/TourDateRepo.java
+@@ -35,12 +35,20 @@ public interface TourDateRepo extends JpaRepository<TourDate, Long> {
+     List<TourDate> findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
+             Long tourId, Collection<TourDateStatus> statuses, LocalDate from);
+ 
+-    // scheduler: OPEN dates whose minimum deadline has passed -> CANCELLED
+-    @Query("select d.id from TourDate d where d.status = :status and d.minGuestsDeadline < :now order by d.id")
+-    List<Long> findIdsPastDeadline(@Param("status") TourDateStatus status, @Param("now") Instant now);
++    // scheduler: dates past their minimum deadline that are not confirmed yet -> CONFIRMED or CANCELLED
++    @Query("""
++            select d.id from TourDate d
++            where d.status in :statuses and d.confirmedAt is null and d.minGuestsDeadline < :now
++            order by d.id
++            """)
++    List<Long> findIdsToSettle(@Param("statuses") Collection<TourDateStatus> statuses, @Param("now") Instant now);
+ 
+     // scheduler: finished dates -> COMPLETED
+-    @Query("select d.id from TourDate d where d.status in :statuses and d.endDate < :today order by d.id")
++    @Query("""
++            select d.id from TourDate d
++            where d.status in :statuses and d.confirmedAt is not null and d.endDate < :today
++            order by d.id
++            """)
+     List<Long> findIdsEndedBefore(@Param("statuses") Collection<TourDateStatus> statuses,
+                                   @Param("today") LocalDate today);
+ }
+diff --git a/src/main/java/com/villagebooker/repo/user/AuthState.java b/src/main/java/com/villagebooker/repo/user/AuthState.java
+new file mode 100644
+index 0000000..87e8acc
+--- /dev/null
++++ b/src/main/java/com/villagebooker/repo/user/AuthState.java
+@@ -0,0 +1,9 @@
++package com.villagebooker.repo.user;
++
++import com.villagebooker.enums.user.Role;
++
++import java.time.Instant;
++
++// what JwtAuthFilter needs about the user behind a token (UserRepo.findAuthStateById)
++public record AuthState(Role role, Instant blockedAt, int tokenVersion) {
++}
+diff --git a/src/main/java/com/villagebooker/repo/user/FavoriteRepo.java b/src/main/java/com/villagebooker/repo/user/FavoriteRepo.java
+index 9ec514e..68452b4 100644
+--- a/src/main/java/com/villagebooker/repo/user/FavoriteRepo.java
++++ b/src/main/java/com/villagebooker/repo/user/FavoriteRepo.java
+@@ -16,14 +16,13 @@ import java.util.List;
+ 
+ public interface FavoriteRepo extends JpaRepository<Favorite, Long> {
+ 
+-    @EntityGraph(attributePaths = "listing")
++    // listing.owner: FavoriteService checks whether the host is blocked (bookable)
++    @EntityGraph(attributePaths = {"listing", "listing.owner"})
+     Page<Favorite> findByUserIdAndListingStatusIn(Long userId, Collection<ListingStatus> statuses, Pageable pageable);
+ 
+     @Query("select f.listing.id from Favorite f where f.user.id = :userId and f.listing.id in :listingIds")
+     List<Long> findListingIds(@Param("userId") Long userId, @Param("listingIds") Collection<Long> listingIds);
+ 
+-    boolean existsByUserIdAndListingId(Long userId, Long listingId);
+-
+     // idempotent even when two requests add the same listing at once (no unique violation, no aborted transaction)
+     @Modifying
+     @Query(value = """
+diff --git a/src/main/java/com/villagebooker/repo/user/UserRepo.java b/src/main/java/com/villagebooker/repo/user/UserRepo.java
+index 16e9327..f95834e 100644
+--- a/src/main/java/com/villagebooker/repo/user/UserRepo.java
++++ b/src/main/java/com/villagebooker/repo/user/UserRepo.java
+@@ -24,8 +24,12 @@ public interface UserRepo extends JpaRepository<User, Long>, JpaSpecificationExe
+ 
+     boolean existsByBannedEmailHash(String bannedEmailHash);
+ 
+-    @Query("select case when u.blockedAt is null then false else true end from User u where u.id = :id and u.deletedAt is null")
+-    Optional<Boolean> findBlockedById(@Param("id") Long id);
++    // JwtAuthFilter, once per request with a token; empty for a deleted or unknown user
++    @Query("""
++            select new com.villagebooker.repo.user.AuthState(u.role, u.blockedAt, u.tokenVersion)
++            from User u where u.id = :id and u.deletedAt is null
++            """)
++    Optional<AuthState> findAuthStateById(@Param("id") Long id);
+ 
+     @Lock(LockModeType.PESSIMISTIC_WRITE)
+     @Query("select u from User u where u.id = :id")
+diff --git a/src/main/java/com/villagebooker/security/AuthUser.java b/src/main/java/com/villagebooker/security/AuthUser.java
+index 6c39d42..4cb79e5 100644
+--- a/src/main/java/com/villagebooker/security/AuthUser.java
++++ b/src/main/java/com/villagebooker/security/AuthUser.java
+@@ -2,7 +2,7 @@ package com.villagebooker.security;
+ 
+ import com.villagebooker.enums.user.Role;
+ 
+-// The logged-in user, built from the JWT (no database hit per request).
+-// In controllers: @AuthenticationPrincipal AuthUser user
++// The logged-in user: id and email from the JWT, role from the database (JwtAuthFilter), so a role taken away by
++// hand in the database counts at once. In controllers: @AuthenticationPrincipal AuthUser user
+ public record AuthUser(Long id, String email, Role role) {
+ }
+diff --git a/src/main/java/com/villagebooker/security/JwtAuthFilter.java b/src/main/java/com/villagebooker/security/JwtAuthFilter.java
+index 39b77ed..c4e02b1 100644
+--- a/src/main/java/com/villagebooker/security/JwtAuthFilter.java
++++ b/src/main/java/com/villagebooker/security/JwtAuthFilter.java
+@@ -1,5 +1,6 @@
+ package com.villagebooker.security;
+ 
++import com.villagebooker.repo.user.AuthState;
+ import com.villagebooker.repo.user.UserRepo;
+ import jakarta.servlet.FilterChain;
+ import jakarta.servlet.ServletException;
+@@ -20,8 +21,9 @@ import java.util.Optional;
+ // Reads "Authorization: Bearer <token>" and, if the token is valid, marks the request as authenticated.
+ // An invalid or missing token is not an error here: the request continues unauthenticated and
+ // protected endpoints answer 401 (SecurityProblemHandler).
+-// One query by id per request with a token: a blocked user is stopped at once (403 USER_BLOCKED, also on public
+-// routes), not when the token expires; a deleted user counts as unauthenticated. The role still comes from the token.
++// One query by id per request with a token (UserRepo.findAuthStateById), so these count at once, not when the token
++// expires: a blocked user gets 403 USER_BLOCKED (also on public routes); a deleted user, or a token issued before the
++// last password change or reset (User.tokenVersion), counts as unauthenticated; the role comes from the database.
+ // Not a @Component on purpose: it is added only to the security filter chain (SecurityConfig).
+ @RequiredArgsConstructor
+ public class JwtAuthFilter extends OncePerRequestFilter {
+@@ -40,15 +42,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
+ 
+         if (header != null && header.startsWith(BEARER_PREFIX)
+                 && SecurityContextHolder.getContext().getAuthentication() == null) {
+-            Optional<AuthUser> user = jwtService.parse(header.substring(BEARER_PREFIX.length()));
+-            if (user.isPresent()) {
+-                Optional<Boolean> blocked = userRepo.findBlockedById(user.get().id());
+-                if (blocked.orElse(false)) {
++            Optional<JwtService.ParsedToken> token = jwtService.parse(header.substring(BEARER_PREFIX.length()));
++            Optional<AuthState> state = token.flatMap(t -> userRepo.findAuthStateById(t.userId()));
++            if (state.isPresent()) {
++                if (state.get().blockedAt() != null) {
+                     problemHandler.userBlocked(request, response);
+                     return;
+                 }
+-                if (blocked.isPresent()) {
+-                    authenticate(request, user.get());
++                if (token.get().tokenVersion() == state.get().tokenVersion()) {
++                    authenticate(request, new AuthUser(token.get().userId(), token.get().email(), state.get().role()));
+                 }
+             }
+         }
+diff --git a/src/main/java/com/villagebooker/security/JwtService.java b/src/main/java/com/villagebooker/security/JwtService.java
+index 00d8f44..bffaae2 100644
+--- a/src/main/java/com/villagebooker/security/JwtService.java
++++ b/src/main/java/com/villagebooker/security/JwtService.java
+@@ -26,6 +26,7 @@ public class JwtService {
+ 
+     private static final String CLAIM_EMAIL = "email";
+     private static final String CLAIM_ROLE = "role";
++    private static final String CLAIM_TOKEN_VERSION = "tv";
+ 
+     private final SecretKey key;
+     // a separate key, so a verification link can never be used as a login token (and the other way round)
+@@ -48,6 +49,7 @@ public class JwtService {
+                 .subject(user.getId().toString())
+                 .claim(CLAIM_EMAIL, user.getEmail())
+                 .claim(CLAIM_ROLE, user.getRole().name())
++                .claim(CLAIM_TOKEN_VERSION, user.getTokenVersion())
+                 .issuedAt(Date.from(now))
+                 .expiration(Date.from(expiresAt))
+                 // algorithm is pinned: without it jjwt picks HS256/384/512 by key length
+@@ -57,7 +59,7 @@ public class JwtService {
+     }
+ 
+     // empty if the token is malformed, tampered with, signed with another key or expired
+-    public Optional<AuthUser> parse(String token) {
++    public Optional<ParsedToken> parse(String token) {
+         try {
+             Claims claims = Jwts.parser()
+                     .verifyWith(key)
+@@ -65,10 +67,11 @@ public class JwtService {
+                     .build()
+                     .parseSignedClaims(token)
+                     .getPayload();
+-            return Optional.of(new AuthUser(
++            return Optional.of(new ParsedToken(
+                     Long.valueOf(claims.getSubject()),
+                     claims.get(CLAIM_EMAIL, String.class),
+-                    Role.valueOf(claims.get(CLAIM_ROLE, String.class))));
++                    Role.valueOf(claims.get(CLAIM_ROLE, String.class)),
++                    claims.get(CLAIM_TOKEN_VERSION, Integer.class)));
+         } catch (JwtException | IllegalArgumentException | NullPointerException e) {
+             return Optional.empty();
+         }
+@@ -118,4 +121,8 @@ public class JwtService {
+ 
+     public record VerifiedEmail(Long userId, String email) {
+     }
++
++    // role is what the token was issued with; JwtAuthFilter uses the one in the database
++    public record ParsedToken(Long userId, String email, Role role, int tokenVersion) {
++    }
+ }
+diff --git a/src/main/java/com/villagebooker/security/RateLimitFilter.java b/src/main/java/com/villagebooker/security/RateLimitFilter.java
+new file mode 100644
+index 0000000..9162e54
+--- /dev/null
++++ b/src/main/java/com/villagebooker/security/RateLimitFilter.java
+@@ -0,0 +1,45 @@
++package com.villagebooker.security;
++
++import jakarta.servlet.FilterChain;
++import jakarta.servlet.ServletException;
++import jakarta.servlet.http.HttpServletRequest;
++import jakarta.servlet.http.HttpServletResponse;
++import lombok.RequiredArgsConstructor;
++import org.springframework.web.filter.OncePerRequestFilter;
++
++import java.io.IOException;
++import java.util.Map;
++
++// Limits the public routes that can be abused without an account (guessing passwords, mass registration, flooding
++// someone's inbox): at most LIMITS requests per minute from one IP address, then 429 TOO_MANY_REQUESTS with
++// Retry-After. The IP is request.getRemoteAddr(): behind a proxy on deploy it must be the client's address (forwarded
++// headers from that proxy only), or every user shares the proxy's limit.
++// Off in tests (app.rate-limit.enabled=false), which register many users from one address.
++// Not a @Component on purpose: it is added only to the security filter chain (SecurityConfig).
++@RequiredArgsConstructor
++public class RateLimitFilter extends OncePerRequestFilter {
++
++    private static final Map<String, Integer> LIMITS = Map.of(
++            "/api/auth/login", 10,
++            "/api/auth/register", 5,
++            "/api/auth/forgot-password", 5,
++            "/api/auth/reset-password", 10,
++            "/api/auth/verify-email", 20);
++
++    private final RateLimiter limiter;
++    private final SecurityProblemHandler problemHandler;
++
++    @Override
++    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
++            throws ServletException, IOException {
++        Integer limit = "POST".equals(request.getMethod()) ? LIMITS.get(request.getRequestURI()) : null;
++        if (limit != null) {
++            long retryAfter = limiter.tryAcquire(request.getRequestURI() + "|" + request.getRemoteAddr(), limit);
++            if (retryAfter > 0) {
++                problemHandler.tooManyRequests(request, response, retryAfter);
++                return;
++            }
++        }
++        filterChain.doFilter(request, response);
++    }
++}
+diff --git a/src/main/java/com/villagebooker/security/RateLimiter.java b/src/main/java/com/villagebooker/security/RateLimiter.java
+new file mode 100644
+index 0000000..de3862d
+--- /dev/null
++++ b/src/main/java/com/villagebooker/security/RateLimiter.java
+@@ -0,0 +1,39 @@
++package com.villagebooker.security;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.util.concurrent.ConcurrentHashMap;
++
++// Fixed window counter per key (route + client IP), in memory: enough for one instance; with several instances each
++// counts on its own, so the real limit is up to N times higher. Old windows are dropped as the map grows.
++public class RateLimiter {
++
++    private static final int CLEANUP_SIZE = 10_000;
++
++    private record Window(long start, int count) {
++    }
++
++    private final ConcurrentHashMap<String, Window> windows = new ConcurrentHashMap<>();
++    private final Clock clock;
++    private final long windowMillis;
++
++    public RateLimiter(Clock clock, Duration window) {
++        this.clock = clock;
++        this.windowMillis = window.toMillis();
++    }
++
++    // 0 = allowed; otherwise how many seconds until the key may try again
++    public long tryAcquire(String key, int limit) {
++        long now = clock.millis();
++        if (windows.size() > CLEANUP_SIZE) {
++            windows.values().removeIf(w -> now - w.start() >= windowMillis);
++        }
++        Window window = windows.compute(key, (k, old) -> old == null || now - old.start() >= windowMillis
++                ? new Window(now, 1)
++                : new Window(old.start(), old.count() + 1));
++        if (window.count() <= limit) {
++            return 0;
++        }
++        return Math.max(1, (window.start() + windowMillis - now + 999) / 1000);
++    }
++}
+diff --git a/src/main/java/com/villagebooker/security/SecurityProblemHandler.java b/src/main/java/com/villagebooker/security/SecurityProblemHandler.java
+index bdcbd5a..ca8dbc7 100644
+--- a/src/main/java/com/villagebooker/security/SecurityProblemHandler.java
++++ b/src/main/java/com/villagebooker/security/SecurityProblemHandler.java
+@@ -4,6 +4,7 @@ import com.villagebooker.common.exception.ErrorCode;
+ import jakarta.servlet.http.HttpServletRequest;
+ import jakarta.servlet.http.HttpServletResponse;
+ import lombok.RequiredArgsConstructor;
++import org.springframework.http.HttpHeaders;
+ import org.springframework.http.HttpStatus;
+ import org.springframework.http.MediaType;
+ import org.springframework.security.access.AccessDeniedException;
+@@ -46,6 +47,14 @@ public class SecurityProblemHandler implements AuthenticationEntryPoint, AccessD
+         write(response, request, HttpStatus.FORBIDDEN, ErrorCode.USER_BLOCKED, "This account is blocked.");
+     }
+ 
++    // RateLimitFilter: too many requests from one address
++    public void tooManyRequests(HttpServletRequest request, HttpServletResponse response, long retryAfterSeconds)
++            throws IOException {
++        response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfterSeconds));
++        write(response, request, HttpStatus.TOO_MANY_REQUESTS, ErrorCode.TOO_MANY_REQUESTS,
++                "Too many requests. Try again in " + retryAfterSeconds + " seconds.");
++    }
++
+     private void write(HttpServletResponse response, HttpServletRequest request,
+                        HttpStatus status, ErrorCode code, String detail) throws IOException {
+         Map<String, Object> body = new LinkedHashMap<>();
+diff --git a/src/main/java/com/villagebooker/service/auth/PasswordResetService.java b/src/main/java/com/villagebooker/service/auth/PasswordResetService.java
+index 736f626..c74b63c 100644
+--- a/src/main/java/com/villagebooker/service/auth/PasswordResetService.java
++++ b/src/main/java/com/villagebooker/service/auth/PasswordResetService.java
+@@ -25,7 +25,8 @@ import java.util.Base64;
+ import java.util.List;
+ 
+ // "Forgot password": a one-time link by email (saved to email_message like every other email), valid for
+-// app.password-reset.timeout. Earlier tokens issued with a password change stay valid until they expire.
++// app.password-reset.timeout. A reset ends every earlier login token (User.tokenVersion): whoever had the account
++// before loses it at once.
+ @Service
+ @RequiredArgsConstructor
+ public class PasswordResetService {
+@@ -78,6 +79,7 @@ public class PasswordResetService {
+                     .orElseThrow(() -> new BadRequestException(ErrorCode.PASSWORD_RESET_TOKEN_INVALID,
+                             "This password reset link is invalid or has expired."));
+             reset.getUser().setPasswordHash(passwordHash);
++            reset.getUser().setTokenVersion(reset.getUser().getTokenVersion() + 1);
+             reset.setUsedAt(now);
+             tokenRepo.closeUnused(reset.getUser().getId(), now);
+         });
+diff --git a/src/main/java/com/villagebooker/service/booking/BookingCanceller.java b/src/main/java/com/villagebooker/service/booking/BookingCanceller.java
+index 020c370..4051fc0 100644
+--- a/src/main/java/com/villagebooker/service/booking/BookingCanceller.java
++++ b/src/main/java/com/villagebooker/service/booking/BookingCanceller.java
+@@ -75,12 +75,8 @@ public class BookingCanceller {
+     // The tour date is only a lazy proxy until here, so the locking query loads its current bookedCount. A caller
+     // that already holds the lock gets the same (current) instance back.
+     void releasePlaces(Booking booking) {
+-        releasePlaces(booking, Instant.now(clock));
+-    }
+-
+-    void releasePlaces(Booking booking, Instant at) {
+         TourDate date = tourDateRepo.findByIdForUpdate(booking.getTourDate().getId()).orElseThrow();
+-        TourDateSeats.release(date, booking.getGuestCount(), at);
++        TourDateSeats.release(date, booking.getGuestCount());
+     }
+ 
+     // a stay or tour that has begun is not cancelled through the app (that is for the admin to sort out)
+diff --git a/src/main/java/com/villagebooker/service/booking/BookingJobs.java b/src/main/java/com/villagebooker/service/booking/BookingJobs.java
+index 9e0ed55..6e1f544 100644
+--- a/src/main/java/com/villagebooker/service/booking/BookingJobs.java
++++ b/src/main/java/com/villagebooker/service/booking/BookingJobs.java
+@@ -7,7 +7,9 @@ import com.villagebooker.model.Booking;
+ import com.villagebooker.model.TourDate;
+ import com.villagebooker.repo.booking.BookingRepo;
+ import com.villagebooker.repo.tour.TourDateRepo;
++import com.villagebooker.service.notification.TourDateConfirmedEvent;
+ import lombok.RequiredArgsConstructor;
++import org.springframework.context.ApplicationEventPublisher;
+ import org.springframework.stereotype.Component;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+@@ -21,22 +23,24 @@ import java.util.Set;
+ // acted in between). Two instances doing the same step are stopped by the tour date lock and @Version on Booking.
+ @Component
+ @RequiredArgsConstructor
+-class BookingJobs {
++public class BookingJobs {
+ 
+     private static final Set<TourDateStatus> TAKING_PLACE = Set.of(TourDateStatus.CONFIRMED, TourDateStatus.FULL);
++    // dates whose minimum has not been decided yet (FULL can be reached before the deadline)
++    private static final Set<TourDateStatus> UNSETTLED = Set.of(TourDateStatus.OPEN, TourDateStatus.FULL);
+ 
+     private final BookingRepo bookingRepo;
+     private final TourDateRepo tourDateRepo;
+     private final BookingStatusChanger statusChanger;
+     private final BookingCanceller canceller;
+     private final Clock clock;
++    private final ApplicationEventPublisher events;
+ 
+     @Transactional(readOnly = true)
+     public List<Long> bookingsToExpire() {
+         return bookingRepo.findIdsToExpire(BookingStatus.EXPIRABLE, Instant.now(clock));
+     }
+ 
+-    // the places are freed at the moment the booking expired, which can be the minimum deadline itself
+     @Transactional
+     public void expire(Long bookingId) {
+         Booking booking = bookingRepo.findById(bookingId).orElseThrow();
+@@ -46,20 +50,36 @@ class BookingJobs {
+         }
+         statusChanger.moveTo(booking, BookingStatus.EXPIRED);
+         if (booking.getTourDate() != null) {
+-            canceller.releasePlaces(booking, expiresAt);
++            canceller.releasePlaces(booking);
+         }
+     }
+ 
+     @Transactional(readOnly = true)
+-    public List<Long> datesPastMinimumDeadline() {
+-        return tourDateRepo.findIdsPastDeadline(TourDateStatus.OPEN, Instant.now(clock));
++    public List<Long> datesToSettle() {
++        return tourDateRepo.findIdsToSettle(UNSETTLED, Instant.now(clock));
+     }
+ 
+-    // still OPEN after the deadline = below the minimum (TourDateSeats.take confirms a date at the minimum)
++    // At the deadline every request is settled: expiresAt is cut to the deadline, step 1 expires them, and one that
++    // step 1 just missed is expired here. So bookedCount holds only approved bookings: enough -> the date is confirmed
++    // and its guests are told; too few -> it is cancelled with a full refund.
+     @Transactional
+-    public void cancelBelowMinimum(Long dateId) {
++    public void settleMinimum(Long dateId) {
+         TourDate date = tourDateRepo.findByIdForUpdate(dateId).orElseThrow();
+-        if (date.getStatus() != TourDateStatus.OPEN || date.getMinGuestsDeadline().isAfter(Instant.now(clock))) {
++        Instant now = Instant.now(clock);
++        if (!UNSETTLED.contains(date.getStatus()) || date.getConfirmedAt() != null
++                || !date.getMinGuestsDeadline().isBefore(now)) {
++            return;
++        }
++        for (Booking booking : bookingRepo.findByTourDateIdAndStatusIn(dateId, BookingStatus.EXPIRABLE)) {
++            statusChanger.moveTo(booking, BookingStatus.EXPIRED);
++            TourDateSeats.release(date, booking.getGuestCount());
++        }
++        if (date.getBookedCount() >= date.getMinGuests()) {
++            date.setConfirmedAt(now);
++            if (date.getStatus() == TourDateStatus.OPEN) {
++                date.setStatus(TourDateStatus.CONFIRMED);
++            }
++            events.publishEvent(new TourDateConfirmedEvent(date.getId()));
+             return;
+         }
+         for (Booking booking : bookingRepo.findByTourDateIdAndStatusIn(dateId, BookingStatus.ACTIVE)) {
+@@ -89,7 +109,8 @@ class BookingJobs {
+     @Transactional
+     public void completeDate(Long dateId) {
+         TourDate date = tourDateRepo.findByIdForUpdate(dateId).orElseThrow();
+-        if (TAKING_PLACE.contains(date.getStatus()) && date.getEndDate().isBefore(AppTime.today(clock))) {
++        if (TAKING_PLACE.contains(date.getStatus()) && date.getConfirmedAt() != null
++                && date.getEndDate().isBefore(AppTime.today(clock))) {
+             date.setStatus(TourDateStatus.COMPLETED);
+         }
+     }
+diff --git a/src/main/java/com/villagebooker/service/booking/BookingScheduler.java b/src/main/java/com/villagebooker/service/booking/BookingScheduler.java
+index 705ee05..207002e 100644
+--- a/src/main/java/com/villagebooker/service/booking/BookingScheduler.java
++++ b/src/main/java/com/villagebooker/service/booking/BookingScheduler.java
+@@ -23,7 +23,7 @@ class BookingScheduler {
+     @Scheduled(fixedDelayString = "${app.booking.scheduler-delay}")
+     void run() {
+         each("expire booking", jobs.bookingsToExpire(), jobs::expire);
+-        each("cancel tour date below minimum", jobs.datesPastMinimumDeadline(), jobs::cancelBelowMinimum);
++        each("settle the minimum of tour date", jobs.datesToSettle(), jobs::settleMinimum);
+         each("complete booking", jobs.bookingsToComplete(), jobs::complete);
+         each("complete tour date", jobs.datesToComplete(), jobs::completeDate);
+     }
+diff --git a/src/main/java/com/villagebooker/service/booking/BookingService.java b/src/main/java/com/villagebooker/service/booking/BookingService.java
+index 85ee92c..df39f6d 100644
+--- a/src/main/java/com/villagebooker/service/booking/BookingService.java
++++ b/src/main/java/com/villagebooker/service/booking/BookingService.java
+@@ -5,6 +5,7 @@ import com.villagebooker.common.exception.ConflictException;
+ import com.villagebooker.common.exception.ErrorCode;
+ import com.villagebooker.common.exception.NotFoundException;
+ import com.villagebooker.common.time.AppTime;
++import com.villagebooker.config.BookingProperties;
+ import com.villagebooker.dto.booking.AccommodationBookingRequest;
+ import com.villagebooker.dto.booking.BookingCancellationRequest;
+ import com.villagebooker.dto.booking.BookingResponse;
+@@ -13,7 +14,6 @@ import com.villagebooker.dto.booking.TourBookingRequest;
+ import com.villagebooker.dto.common.PageResponse;
+ import com.villagebooker.enums.booking.BookingStatus;
+ import com.villagebooker.enums.listing.ListingStatus;
+-import com.villagebooker.enums.tour.TourDateStatus;
+ import com.villagebooker.model.Accommodation;
+ import com.villagebooker.model.Booking;
+ import com.villagebooker.model.Listing;
+@@ -29,7 +29,6 @@ import com.villagebooker.service.listing.ListingPrices;
+ import com.villagebooker.service.listing.OwnerListingService;
+ import com.villagebooker.service.listing.PublicListingService;
+ import com.villagebooker.service.notification.BookingCreatedEvent;
+-import com.villagebooker.service.notification.TourDateConfirmedEvent;
+ import lombok.RequiredArgsConstructor;
+ import org.hibernate.Hibernate;
+ import org.springframework.context.ApplicationEventPublisher;
+@@ -38,18 +37,14 @@ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ import java.time.Clock;
++import java.time.Instant;
+ import java.time.LocalDate;
+ import java.util.Map;
+-import java.util.Set;
+ 
+ @Service
+ @RequiredArgsConstructor
+ public class BookingService {
+ 
+-    static final int MAX_DAYS_AHEAD = 365;
+-
+-    private static final Set<TourDateStatus> BOOKABLE_DATE = Set.of(TourDateStatus.OPEN, TourDateStatus.CONFIRMED);
+-
+     private final BookingRepo bookingRepo;
+     private final ListingRepo listingRepo;
+     private final UnavailablePeriodRepo unavailablePeriodRepo;
+@@ -57,6 +52,7 @@ public class BookingService {
+     private final UserRepo userRepo;
+     private final BookingStatusChanger statusChanger;
+     private final BookingCanceller canceller;
++    private final BookingProperties properties;
+     private final Clock clock;
+     private final ApplicationEventPublisher events;
+     private final EmailVerificationService emailVerification;
+@@ -64,14 +60,16 @@ public class BookingService {
+     @Transactional
+     public BookingResponse createAccommodation(Long guestId, AccommodationBookingRequest request) {
+         emailVerification.requireVerified(guestId);
++        checkPendingRequests(guestId);
+         LocalDate start = request.arrival();
+         LocalDate end = request.departure().minusDays(1);
+         LocalDate today = AppTime.today(clock);
+-        if (end.isBefore(start) || !start.isAfter(today) || end.isAfter(today.plusDays(MAX_DAYS_AHEAD))) {
++        int maxMonths = properties.maxMonthsAhead();
++        if (end.isBefore(start) || !start.isAfter(today) || end.isAfter(today.plusMonths(maxMonths))) {
+             throw new BadRequestException(ErrorCode.BOOKING_DATES_INVALID,
+                     "arrival must be tomorrow or later, departure after arrival and the last night at most "
+-                            + MAX_DAYS_AHEAD + " days ahead.",
+-                    Map.of("maxDays", MAX_DAYS_AHEAD));
++                            + maxMonths + " months ahead.",
++                    Map.of("maxMonths", maxMonths));
+         }
+ 
+         // same lock as unavailable periods and listing deletion (spec 5.0): the checks below see a stable state
+@@ -94,6 +92,7 @@ public class BookingService {
+     @Transactional
+     public BookingResponse createTour(Long guestId, TourBookingRequest request) {
+         emailVerification.requireVerified(guestId);
++        checkPendingRequests(guestId);
+         Long tourId = tourDateRepo.findTourIdById(request.tourDateId())
+                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
+         // lock order Listing -> TourDate (spec 5): listing deletion locks the listing too
+@@ -101,22 +100,18 @@ public class BookingService {
+         Tour tour = (Tour) listing;
+         TourDate date = tourDateRepo.findByIdForUpdate(request.tourDateId())
+                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
+-        if (!BOOKABLE_DATE.contains(date.getStatus()) || !date.getStartDate().isAfter(AppTime.today(clock))) {
++        if (!date.takesBookings(AppTime.today(clock), Instant.now(clock))) {
+             throw new ConflictException(ErrorCode.TOUR_DATE_NOT_BOOKABLE,
+                     "Tour date " + date.getId() + " no longer takes bookings.",
+                     Map.of("status", date.getStatus().name()));
+         }
+-        int freePlaces = tour.getMaxGuests() - date.getBookedCount();
++        int freePlaces = date.getFreePlaces();
+         if (request.guestCount() > freePlaces) {
+             throw new ConflictException(ErrorCode.TOUR_DATE_CAPACITY_EXCEEDED,
+                     "Only " + freePlaces + " places are left on this tour date.",
+                     Map.of("freePlaces", freePlaces));
+         }
+-        TourDateStatus before = date.getStatus();
+         TourDateSeats.take(date, request.guestCount());
+-        if (before == TourDateStatus.OPEN && date.getStatus() != TourDateStatus.OPEN) {
+-            events.publishEvent(new TourDateConfirmedEvent(date.getId()));
+-        }
+ 
+         Booking booking = newBooking(guestId, listing, request.guestCount(), request.note(),
+                 date.getStartDate(), date.getEndDate());
+@@ -143,6 +138,15 @@ public class BookingService {
+         return listing;
+     }
+ 
++    // every request holds nights or places for up to a day, so one guest cannot hold many at once
++    private void checkPendingRequests(Long guestId) {
++        int max = properties.maxPendingRequests();
++        if (bookingRepo.countByGuestIdAndStatus(guestId, BookingStatus.AWAITING_OWNER_APPROVAL) >= max) {
++            throw new ConflictException(ErrorCode.TOO_MANY_PENDING_BOOKINGS,
++                    "At most " + max + " booking requests can wait for hosts at once.", Map.of("max", max));
++        }
++    }
++
+     // accommodation only: a tour's min / max count for the whole date (spec 1.3), checked as capacity
+     private static void checkGuestCount(int guestCount, Listing listing) {
+         if (guestCount < listing.getMinGuests() || guestCount > listing.getMaxGuests()) {
+diff --git a/src/main/java/com/villagebooker/service/booking/OwnerBookingService.java b/src/main/java/com/villagebooker/service/booking/OwnerBookingService.java
+index b620b01..4c99995 100644
+--- a/src/main/java/com/villagebooker/service/booking/OwnerBookingService.java
++++ b/src/main/java/com/villagebooker/service/booking/OwnerBookingService.java
+@@ -1,19 +1,27 @@
+ package com.villagebooker.service.booking;
+ 
++import com.villagebooker.common.exception.ConflictException;
++import com.villagebooker.common.exception.ErrorCode;
+ import com.villagebooker.dto.booking.BookingRejectionRequest;
+ import com.villagebooker.dto.booking.CancellationResponse;
+ import com.villagebooker.dto.booking.OwnerBookingResponse;
+ import com.villagebooker.dto.booking.OwnerCancellationRequest;
+ import com.villagebooker.dto.common.PageResponse;
+ import com.villagebooker.enums.booking.BookingStatus;
++import com.villagebooker.enums.listing.ListingStatus;
+ import com.villagebooker.model.Booking;
+ import com.villagebooker.repo.booking.BookingRepo;
++import com.villagebooker.service.listing.PublicListingService;
+ import lombok.RequiredArgsConstructor;
+ import org.springframework.data.domain.Pageable;
+ import org.springframework.data.jpa.domain.Specification;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
++import java.time.Clock;
++import java.time.Instant;
++import java.util.Map;
++
+ // Bookings of the host's listings. A booking of another host's listing is 404, like another guest's booking.
+ @Service
+ @RequiredArgsConstructor
+@@ -22,6 +30,7 @@ public class OwnerBookingService {
+     private final BookingRepo bookingRepo;
+     private final BookingStatusChanger statusChanger;
+     private final BookingCanceller canceller;
++    private final Clock clock;
+ 
+     @Transactional(readOnly = true)
+     public PageResponse<OwnerBookingResponse> findMine(Long ownerId, BookingStatus status, Long listingId,
+@@ -41,10 +50,17 @@ public class OwnerBookingService {
+         return OwnerBookingResponse.from(findOwn(ownerId, bookingId));
+     }
+ 
+-    // dates / places stay taken: the booking already holds them since it was created
++    // Dates / places stay taken: the booking already holds them since it was created. A listing the admin removed (or
++    // that is deleted) takes no new bookings, so its open requests are not approved either; they expire.
+     @Transactional
+     public OwnerBookingResponse approve(Long ownerId, Long bookingId) {
+         Booking booking = findOwn(ownerId, bookingId);
++        ListingStatus listingStatus = booking.getListing().getStatus();
++        if (!PublicListingService.VISIBLE.contains(listingStatus)) {
++            throw new ConflictException(ErrorCode.LISTING_NOT_BOOKABLE,
++                    "Listing " + booking.getListing().getId() + " does not take bookings any more.",
++                    Map.of("status", listingStatus.name()));
++        }
+         BookingStatus target = BookingTerms.afterApproval(booking);
+         BookingTransitions.check(booking.getStatus(), target);
+         statusChanger.requireNotExpired(booking);
+@@ -58,6 +74,7 @@ public class OwnerBookingService {
+         statusChanger.moveTo(booking, BookingStatus.REJECTED);
+         String reason = request == null ? null : request.reason();
+         booking.setCancellationReason(reason == null || reason.isBlank() ? null : reason.trim());
++        booking.setCancelledAt(Instant.now(clock));
+         if (booking.getTourDate() != null) {
+             canceller.releasePlaces(booking);
+         }
+diff --git a/src/main/java/com/villagebooker/service/booking/TourDateSeats.java b/src/main/java/com/villagebooker/service/booking/TourDateSeats.java
+index 188907a..697599e 100644
+--- a/src/main/java/com/villagebooker/service/booking/TourDateSeats.java
++++ b/src/main/java/com/villagebooker/service/booking/TourDateSeats.java
+@@ -1,40 +1,35 @@
+ package com.villagebooker.service.booking;
+ 
+ import com.villagebooker.enums.tour.TourDateStatus;
+-import com.villagebooker.model.Tour;
+ import com.villagebooker.model.TourDate;
+ 
+-import java.time.Instant;
+-
+-// bookedCount and the status it decides (spec 5.1); only under the tour date lock (TourDateRepo.findByIdForUpdate)
++// bookedCount and the status it decides (spec 5.1); only under the tour date lock (TourDateRepo.findByIdForUpdate).
++// The minimum is not decided here: until the scheduler confirms the date at its deadline (confirmedAt) it stays OPEN,
++// or FULL while every place is taken (BookingJobs.settleMinimum).
+ final class TourDateSeats {
+ 
+     private TourDateSeats() {
+     }
+ 
+     static void take(TourDate date, int guestCount) {
+-        Tour tour = date.getTour();
+-        int booked = date.getBookedCount() + guestCount;
+-        date.setBookedCount(booked);
+-        if (booked == tour.getMaxGuests()) {
+-            date.setStatus(TourDateStatus.FULL);
+-        } else if (booked >= tour.getMinGuests()) {
+-            date.setStatus(TourDateStatus.CONFIRMED);
+-        }
++        date.setBookedCount(date.getBookedCount() + guestCount);
++        date.setStatus(statusFor(date));
+     }
+ 
+-    // After the minimum deadline a confirmed date stays confirmed even below the minimum: the tour takes place.
+-    // at = when the places were freed; a request that expires at the deadline itself is not counted at the deadline.
+-    static void release(TourDate date, int guestCount, Instant at) {
+-        int booked = date.getBookedCount() - guestCount;
+-        date.setBookedCount(booked);
+-        if (date.getStatus() != TourDateStatus.FULL && date.getStatus() != TourDateStatus.CONFIRMED) {
+-            return;
++    // a cancelled or completed date keeps its status
++    static void release(TourDate date, int guestCount) {
++        date.setBookedCount(date.getBookedCount() - guestCount);
++        if (date.getStatus() == TourDateStatus.OPEN || date.getStatus() == TourDateStatus.CONFIRMED
++                || date.getStatus() == TourDateStatus.FULL) {
++            date.setStatus(statusFor(date));
+         }
+-        if (booked < date.getTour().getMinGuests() && !at.isAfter(date.getMinGuestsDeadline())) {
+-            date.setStatus(TourDateStatus.OPEN);
+-        } else {
+-            date.setStatus(TourDateStatus.CONFIRMED);
++    }
++
++    // after the deadline a confirmed date stays confirmed even below the minimum: the tour takes place
++    private static TourDateStatus statusFor(TourDate date) {
++        if (date.getBookedCount() >= date.getMaxGuests()) {
++            return TourDateStatus.FULL;
+         }
++        return date.getConfirmedAt() != null ? TourDateStatus.CONFIRMED : TourDateStatus.OPEN;
+     }
+ }
+diff --git a/src/main/java/com/villagebooker/service/listing/ListingLifecycleService.java b/src/main/java/com/villagebooker/service/listing/ListingLifecycleService.java
+index 6867e50..1021dda 100644
+--- a/src/main/java/com/villagebooker/service/listing/ListingLifecycleService.java
++++ b/src/main/java/com/villagebooker/service/listing/ListingLifecycleService.java
+@@ -5,19 +5,24 @@ import com.villagebooker.common.exception.ErrorCode;
+ import com.villagebooker.common.time.AppTime;
+ import com.villagebooker.dto.listing.ListingResponse;
+ import com.villagebooker.enums.booking.BookingStatus;
++import com.villagebooker.enums.listing.ImageStatus;
+ import com.villagebooker.enums.listing.ListingStatus;
+ import com.villagebooker.enums.tour.TourDateStatus;
+ import com.villagebooker.model.Booking;
+ import com.villagebooker.model.Listing;
++import com.villagebooker.model.ListingImage;
+ import com.villagebooker.model.Tour;
+ import com.villagebooker.model.TourDate;
+ import com.villagebooker.repo.booking.BookingRepo;
+ import com.villagebooker.repo.listing.ListingRepo;
+ import com.villagebooker.repo.tour.TourDateRepo;
++import com.villagebooker.storage.ImageStorage;
+ import lombok.RequiredArgsConstructor;
+ import org.hibernate.Hibernate;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
++import org.springframework.transaction.support.TransactionSynchronization;
++import org.springframework.transaction.support.TransactionSynchronizationManager;
+ 
+ import java.time.Clock;
+ import java.time.LocalDate;
+@@ -38,6 +43,7 @@ public class ListingLifecycleService {
+     private final BookingRepo bookingRepo;
+     private final TourDateRepo tourDateRepo;
+     private final ListingStatusHistoryWriter historyWriter;
++    private final ImageStorage imageStorage;
+     private final Clock clock;
+ 
+     // no new bookings and out of the search; existing bookings go on as usual
+@@ -97,6 +103,26 @@ public class ListingLifecycleService {
+         }
+         historyWriter.statusChanged(listing, listing.getStatus(), ListingStatus.DELETED, changedBy, reason);
+         listing.setStatus(ListingStatus.DELETED);
++        removeImages(listing);
++    }
++
++    // Nobody sees a deleted listing's images any more (bookings show only its name), so the rows go and the files
++    // are deleted from the storage after the commit. A REJECTED image has no file left.
++    private void removeImages(Listing listing) {
++        List<String> publicIds = listing.getImages().stream()
++                .filter(i -> i.getStatus() != ImageStatus.REJECTED)
++                .map(ListingImage::getPublicId)
++                .toList();
++        listing.getImages().clear();
++        if (publicIds.isEmpty()) {
++            return;
++        }
++        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
++            @Override
++            public void afterCommit() {
++                publicIds.forEach(imageStorage::delete);
++            }
++        });
+     }
+ 
+     private Listing lockOwn(Long ownerId, Long listingId) {
+diff --git a/src/main/java/com/villagebooker/service/listing/ListingSearchSpecs.java b/src/main/java/com/villagebooker/service/listing/ListingSearchSpecs.java
+index 44a7c04..447adbd 100644
+--- a/src/main/java/com/villagebooker/service/listing/ListingSearchSpecs.java
++++ b/src/main/java/com/villagebooker/service/listing/ListingSearchSpecs.java
+@@ -20,6 +20,7 @@ import jakarta.persistence.criteria.Subquery;
+ import org.springframework.data.jpa.domain.Specification;
+ 
+ import java.math.BigDecimal;
++import java.time.Instant;
+ import java.time.LocalDate;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -30,12 +31,11 @@ import java.util.Locale;
+ // Closed intervals overlap when a.start <= b.end and b.start <= a.end (spec 1.2).
+ final class ListingSearchSpecs {
+ 
+-    private static final List<TourDateStatus> BOOKABLE_DATE = List.of(TourDateStatus.OPEN, TourDateStatus.CONFIRMED);
+ 
+     private ListingSearchSpecs() {
+     }
+ 
+-    static <T extends Listing> Specification<T> search(ListingSearchRequest r, LocalDate today) {
++    static <T extends Listing> Specification<T> search(ListingSearchRequest r, LocalDate today, Instant now) {
+         return (root, query, cb) -> {
+             List<Predicate> where = new ArrayList<>();
+             where.add(cb.equal(root.get("status"), ListingStatus.APPROVED));
+@@ -48,9 +48,6 @@ final class ListingSearchSpecs {
+                         cb.like(cb.lower(root.<String>get("place")), like, '\\'),
+                         cb.like(cb.lower(root.<String>get("municipality")), like, '\\')));
+             }
+-            if (r.guests() != null) {
+-                where.add(cb.ge(root.<Integer>get("maxGuests"), r.guests()));
+-            }
+             if (r.featureIds() != null) {
+                 for (Long featureId : r.featureIds()) {
+                     where.add(cb.exists(hasFeature(root, query, cb, featureId)));
+@@ -62,7 +59,7 @@ final class ListingSearchSpecs {
+                 byType.add(root.get("id").in(availableAccommodations(r, query, cb)));
+             }
+             if (r.type() == null || r.type() == ListingType.TOUR) {
+-                byType.add(root.get("id").in(bookableTours(r, today, query, cb)));
++                byType.add(root.get("id").in(bookableTours(r, today, now, query, cb)));
+             }
+             where.add(cb.or(byType.toArray(Predicate[]::new)));
+             return cb.and(where.toArray(Predicate[]::new));
+@@ -96,6 +93,7 @@ final class ListingSearchSpecs {
+         List<Predicate> where = new ArrayList<>();
+         if (r.guests() != null) {
+             where.add(cb.le(a.<Integer>get("minGuests"), r.guests()));
++            where.add(cb.ge(a.<Integer>get("maxGuests"), r.guests()));
+         }
+         if (r.minPrice() != null) {
+             where.add(cb.ge(a.<BigDecimal>get("basePricePerNight"), r.minPrice()));
+@@ -129,8 +127,9 @@ final class ListingSearchSpecs {
+     }
+ 
+     // a tour is shown only with at least one upcoming date that still has room (for the searched dates / guests)
+-    private static Subquery<Long> bookableTours(ListingSearchRequest r, LocalDate today, CriteriaQuery<?> query,
+-                                                CriteriaBuilder cb) {
++    // a date that takes bookings (TourDate.takesBookings) with enough free places on the date itself (its own maxGuests)
++    private static Subquery<Long> bookableTours(ListingSearchRequest r, LocalDate today, Instant now,
++                                                CriteriaQuery<?> query, CriteriaBuilder cb) {
+         Subquery<Long> sq = query.subquery(Long.class);
+         Root<Tour> t = sq.from(Tour.class);
+         List<Predicate> where = new ArrayList<>();
+@@ -145,10 +144,13 @@ final class ListingSearchSpecs {
+         Root<TourDate> d = dates.from(TourDate.class);
+         List<Predicate> dateWhere = new ArrayList<>();
+         dateWhere.add(cb.equal(d.get("tour").get("id"), t.get("id")));
+-        dateWhere.add(d.get("status").in(BOOKABLE_DATE));
++        dateWhere.add(cb.or(
++                cb.equal(d.get("status"), TourDateStatus.CONFIRMED),
++                cb.and(cb.equal(d.get("status"), TourDateStatus.OPEN),
++                        cb.greaterThan(d.<Instant>get("minGuestsDeadline"), now))));
+         dateWhere.add(cb.greaterThan(d.<LocalDate>get("startDate"), today));
+         int places = r.guests() != null ? r.guests() : 1;
+-        dateWhere.add(cb.ge(cb.diff(t.<Integer>get("maxGuests"), d.<Integer>get("bookedCount")), places));
++        dateWhere.add(cb.ge(cb.diff(d.<Integer>get("maxGuests"), d.<Integer>get("bookedCount")), places));
+         if (r.dateFrom() != null) {
+             dateWhere.add(cb.between(d.<LocalDate>get("startDate"), r.dateFrom(), r.dateTo()));
+         }
+diff --git a/src/main/java/com/villagebooker/service/listing/PublicListingService.java b/src/main/java/com/villagebooker/service/listing/PublicListingService.java
+index d03f1c3..7704fd2 100644
+--- a/src/main/java/com/villagebooker/service/listing/PublicListingService.java
++++ b/src/main/java/com/villagebooker/service/listing/PublicListingService.java
+@@ -41,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
+ 
+ import java.math.BigDecimal;
+ import java.time.Clock;
++import java.time.Instant;
+ import java.time.LocalDate;
+ import java.util.ArrayList;
+ import java.util.Comparator;
+@@ -79,16 +80,17 @@ public class PublicListingService {
+     @Transactional(readOnly = true)
+     public PageResponse<ListingCardResponse> search(ListingSearchRequest request, Pageable page) {
+         LocalDate today = AppTime.today(clock);
++        Instant now = Instant.now(clock);
+         checkSearch(request, today);
+         ListingSort sort = request.sort() != null ? request.sort() : ListingSort.NEWEST;
+         PageRequest pageable = PageRequest.of(page.getPageNumber(), page.getPageSize(), sortOf(sort, request.type()));
+ 
+         // with a type the subtype repository is used, because only there the price can be sorted on
+         Page<? extends Listing> result = switch (request.type()) {
+-            case null -> listingRepo.findAll(PublicListingService.<Listing>spec(request, today, sort), pageable);
++            case null -> listingRepo.findAll(PublicListingService.<Listing>spec(request, today, now, sort), pageable);
+             case ACCOMMODATION ->
+-                    accommodationRepo.findAll(PublicListingService.<Accommodation>spec(request, today, sort), pageable);
+-            case TOUR -> tourRepo.findAll(PublicListingService.<Tour>spec(request, today, sort), pageable);
++                    accommodationRepo.findAll(PublicListingService.<Accommodation>spec(request, today, now, sort), pageable);
++            case TOUR -> tourRepo.findAll(PublicListingService.<Tour>spec(request, today, now, sort), pageable);
+         };
+         Map<Long, String> images = mainImages.forGuests(result.getContent());
+         return PageResponse.of(result, listing -> card(listing, request, images.get(listing.getId())));
+@@ -100,11 +102,13 @@ public class PublicListingService {
+         ListingResponse full = ListingResponse.from(listing);
+         User host = listing.getOwner();
+ 
++        LocalDate today = AppTime.today(clock);
++        Instant now = Instant.now(clock);
+         List<TourDateResponse> dates = listing instanceof Tour
+                 ? tourDateRepo.findByTourIdAndStatusInAndStartDateGreaterThanEqualOrderByStartDateAscStartTimeAsc(
+-                                listingId, BOOKABLE_DATE, AppTime.today(clock).plusDays(1)).stream()
++                                listingId, BOOKABLE_DATE, today.plusDays(1)).stream()
++                        .filter(d -> d.takesBookings(today, now) && d.getFreePlaces() > 0)
+                         .map(TourDateResponse::from)
+-                        .filter(d -> d.freePlaces() > 0)
+                         .toList()
+                 : List.of();
+ 
+@@ -179,8 +183,8 @@ public class PublicListingService {
+     }
+ 
+     private static <T extends Listing> Specification<T> spec(ListingSearchRequest request, LocalDate today,
+-                                                             ListingSort sort) {
+-        Specification<T> search = ListingSearchSpecs.search(request, today);
++                                                             Instant now, ListingSort sort) {
++        Specification<T> search = ListingSearchSpecs.search(request, today, now);
+         return sort == ListingSort.RATING ? search.and(ListingSearchSpecs.orderByRating()) : search;
+     }
+ 
+diff --git a/src/main/java/com/villagebooker/service/listing/UnavailablePeriodService.java b/src/main/java/com/villagebooker/service/listing/UnavailablePeriodService.java
+index d87b780..d753cc3 100644
+--- a/src/main/java/com/villagebooker/service/listing/UnavailablePeriodService.java
++++ b/src/main/java/com/villagebooker/service/listing/UnavailablePeriodService.java
+@@ -5,6 +5,7 @@ import com.villagebooker.common.exception.ConflictException;
+ import com.villagebooker.common.exception.ErrorCode;
+ import com.villagebooker.common.exception.NotFoundException;
+ import com.villagebooker.common.time.AppTime;
++import com.villagebooker.config.BookingProperties;
+ import com.villagebooker.dto.listing.UnavailablePeriodRequest;
+ import com.villagebooker.dto.listing.UnavailablePeriodResponse;
+ import com.villagebooker.enums.booking.BookingStatus;
+@@ -31,12 +32,11 @@ import java.util.Map;
+ @RequiredArgsConstructor
+ public class UnavailablePeriodService {
+ 
+-    static final int MAX_DAYS_AHEAD = 365;
+-
+     private final UnavailablePeriodRepo unavailablePeriodRepo;
+     private final ListingRepo listingRepo;
+     private final BookingRepo bookingRepo;
+     private final OwnerListingService ownerListingService;
++    private final BookingProperties bookingProperties;
+     private final Clock clock;
+ 
+     @Transactional
+@@ -53,11 +53,12 @@ public class UnavailablePeriodService {
+         LocalDate start = request.startDate();
+         LocalDate end = request.endDate();
+         LocalDate today = AppTime.today(clock);
+-        if (end.isBefore(start) || start.isBefore(today) || end.isAfter(today.plusDays(MAX_DAYS_AHEAD))) {
++        int maxMonths = bookingProperties.maxMonthsAhead();
++        if (end.isBefore(start) || start.isBefore(today) || end.isAfter(today.plusMonths(maxMonths))) {
+             throw new BadRequestException(ErrorCode.DATE_RANGE_INVALID,
+                     "startDate must be today or later, endDate not before startDate and at most "
+-                            + MAX_DAYS_AHEAD + " days ahead.",
+-                    Map.of("maxDays", MAX_DAYS_AHEAD));
++                            + maxMonths + " months ahead.",
++                    Map.of("maxMonths", maxMonths));
+         }
+         if (bookingRepo.existsOverlapping(listingId, start, end, BookingStatus.ACTIVE)) {
+             throw new ConflictException(ErrorCode.PERIOD_OVERLAPS_BOOKING,
+diff --git a/src/main/java/com/villagebooker/service/notification/NotificationMails.java b/src/main/java/com/villagebooker/service/notification/NotificationMails.java
+index 79fe799..ae1ab6c 100644
+--- a/src/main/java/com/villagebooker/service/notification/NotificationMails.java
++++ b/src/main/java/com/villagebooker/service/notification/NotificationMails.java
+@@ -8,6 +8,7 @@ import com.villagebooker.model.Booking;
+ import com.villagebooker.model.EmailMessage;
+ import com.villagebooker.model.Listing;
+ import com.villagebooker.model.Payment;
++import com.villagebooker.model.TourDate;
+ import com.villagebooker.model.User;
+ import com.villagebooker.repo.booking.BookingRepo;
+ import com.villagebooker.repo.listing.ListingRepo;
+@@ -17,11 +18,14 @@ import org.springframework.stereotype.Component;
+ 
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
++import java.text.DecimalFormat;
++import java.text.DecimalFormatSymbols;
+ import java.time.Instant;
+ import java.time.LocalDate;
+ import java.time.format.DateTimeFormatter;
+ import java.util.HashMap;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.Map;
+ import java.util.Set;
+ 
+@@ -129,9 +133,9 @@ public class NotificationMails {
+         params.put("listing", listing.getName());
+         params.put("dates", dates(b, sr));
+         params.put("guests", String.valueOf(b.getGuestCount()));
+-        params.put("total", money(b.getTotalPrice()));
+-        params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue()) : null);
+-        params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount()));
++        params.put("total", money(b.getTotalPrice(), sr));
++        params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue(), sr) : null);
++        params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount(), sr));
+         params.put("guest", guest.getDeletedAt() != null ? (sr ? "Bivši korisnik" : "Former user")
+                 : guest.getFirstName() + " " + guest.getLastName());
+         params.put("note", b.getNote());
+@@ -141,7 +145,7 @@ public class NotificationMails {
+             BigDecimal refund = paymentRepo.findByBookingIdOrderById(b.getId()).stream()
+                     .map(Payment::getRefundAmount)
+                     .reduce(BigDecimal.ZERO, BigDecimal::add);
+-            params.put("refund", refund.signum() > 0 ? money(refund) : null);
++            params.put("refund", refund.signum() > 0 ? money(refund, sr) : null);
+         }
+         return params;
+     }
+@@ -151,10 +155,17 @@ public class NotificationMails {
+             return (sr ? "Dolazak: " : "Arrival: ") + date(b.getStartDate(), sr) + "\n"
+                     + (sr ? "Odlazak: " : "Departure: ") + date(b.getEndDate().plusDays(1), sr);
+         }
+-        String days = b.getStartDate().equals(b.getEndDate())
+-                ? date(b.getStartDate(), sr)
+-                : date(b.getStartDate(), sr) + " - " + date(b.getEndDate(), sr);
+-        return (sr ? "Datum ture: " : "Tour date: ") + days;
++        TourDate tourDate = b.getTourDate();
++        String start = TIME.format(tourDate.getStartTime());
++        String when;
++        if (tourDate.getEndTime() != null) {
++            when = date(b.getStartDate(), sr) + ", " + start + " - " + TIME.format(tourDate.getEndTime());
++        } else if (b.getStartDate().equals(b.getEndDate())) {
++            when = date(b.getStartDate(), sr) + (sr ? " u " : " at ") + start;
++        } else {
++            when = date(b.getStartDate(), sr) + (sr ? " u " : " at ") + start + " - " + date(b.getEndDate(), sr);
++        }
++        return (sr ? "Datum ture: " : "Tour date: ") + when;
+     }
+ 
+     private static String date(LocalDate date, boolean sr) {
+@@ -166,7 +177,12 @@ public class NotificationMails {
+         return date(local.toLocalDate(), sr) + (sr ? " u " : " at ") + TIME.format(local);
+     }
+ 
+-    private static String money(BigDecimal amount) {
+-        return amount.setScale(2, RoundingMode.HALF_UP).toPlainString() + " RSD";
++    // 5.000,00 RSD in Serbian, 5,000.00 RSD in English
++    private static String money(BigDecimal amount, boolean sr) {
++        DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.ROOT);
++        symbols.setGroupingSeparator(sr ? '.' : ',');
++        symbols.setDecimalSeparator(sr ? ',' : '.');
++        DecimalFormat format = new DecimalFormat("#,##0.00", symbols);
++        return format.format(amount.setScale(2, RoundingMode.HALF_UP)) + " RSD";
+     }
+ }
+diff --git a/src/main/java/com/villagebooker/service/tour/TourDateService.java b/src/main/java/com/villagebooker/service/tour/TourDateService.java
+index 467c4f3..e5d37ac 100644
+--- a/src/main/java/com/villagebooker/service/tour/TourDateService.java
++++ b/src/main/java/com/villagebooker/service/tour/TourDateService.java
+@@ -7,6 +7,7 @@ import com.villagebooker.common.exception.ConflictException;
+ import com.villagebooker.common.exception.ErrorCode;
+ import com.villagebooker.common.exception.NotFoundException;
+ import com.villagebooker.common.time.AppTime;
++import com.villagebooker.config.BookingProperties;
+ import com.villagebooker.dto.booking.OwnerCancellationRequest;
+ import com.villagebooker.dto.tour.TourDateRequest;
+ import com.villagebooker.dto.tour.TourDateResponse;
+@@ -43,6 +44,7 @@ public class TourDateService {
+     private final ListingRepo listingRepo;
+     private final BookingRepo bookingRepo;
+     private final BookingCanceller bookingCanceller;
++    private final BookingProperties bookingProperties;
+     private final Clock clock;
+ 
+     @Transactional
+@@ -52,9 +54,15 @@ public class TourDateService {
+         OwnerListingService.checkNotRemoved(tour);
+ 
+         LocalDate start = request.startDate();
+-        if (!start.isAfter(AppTime.today(clock))) {
++        LocalDate today = AppTime.today(clock);
++        if (!start.isAfter(today)) {
+             throw new BadRequestException(ErrorCode.TOUR_DATE_IN_PAST, "A tour date must start tomorrow or later.");
+         }
++        int maxMonths = bookingProperties.maxMonthsAhead();
++        if (start.isAfter(today.plusMonths(maxMonths))) {
++            throw new BadRequestException(ErrorCode.TOUR_DATE_TOO_FAR_AHEAD,
++                    "A tour date can start at most " + maxMonths + " months ahead.", Map.of("maxMonths", maxMonths));
++        }
+         Instant deadline = AppTime.startOfDay(start.minusDays(request.minGuestsDeadlineDaysBefore()));
+         if (!deadline.isAfter(Instant.now(clock))) {
+             throw new BadRequestException(ErrorCode.TOUR_DATE_DEADLINE_PASSED,
+@@ -72,6 +80,9 @@ public class TourDateService {
+         date.setStartDate(start);
+         date.setStartTime(time);
+         date.setEndDate(start.plusDays(tour.getDurationDays() - 1));
++        date.setDurationHours(tour.getDurationHours());
++        date.setMinGuests(tour.getMinGuests());
++        date.setMaxGuests(tour.getMaxGuests());
+         date.setMinGuestsDeadline(deadline);
+         return TourDateResponse.from(tourDateRepo.save(date));
+     }
+diff --git a/src/main/java/com/villagebooker/service/user/UserService.java b/src/main/java/com/villagebooker/service/user/UserService.java
+index a977df6..e72b7c3 100644
+--- a/src/main/java/com/villagebooker/service/user/UserService.java
++++ b/src/main/java/com/villagebooker/service/user/UserService.java
+@@ -84,13 +84,19 @@ public class UserService {
+     }
+ 
+     // No @Transactional here and in updateBankAccount on purpose: BCrypt must not hold a pooled connection (see
+-    // AuthService). Tokens issued before the change stay valid until they expire, the filter does not go to the DB.
+-    public void changePassword(Long userId, ChangePasswordRequest request) {
++    // AuthService). Every token issued before the change stops working (User.tokenVersion), on all devices;
++    // this one gets a new token back.
++    public AuthResponse changePassword(Long userId, ChangePasswordRequest request) {
+         User user = findUser(userId);
+         checkCurrentPassword(user, request.currentPassword());
+         AuthService.checkPasswordLength(request.newPassword());
+         String hash = passwordEncoder.encode(request.newPassword());
+-        tx.executeWithoutResult(status -> findUser(userId).setPasswordHash(hash));
++        return tx.execute(status -> {
++            User saved = findUser(userId);
++            saved.setPasswordHash(hash);
++            saved.setTokenVersion(saved.getTokenVersion() + 1);
++            return AuthResponse.of(jwtService.issue(saved), saved);
++        });
+     }
+ 
+     public UserResponse updateBankAccount(Long userId, UpdateBankAccountRequest request) {
+diff --git a/src/main/resources/application.properties b/src/main/resources/application.properties
+index 8118f64..0dcb865 100644
+--- a/src/main/resources/application.properties
++++ b/src/main/resources/application.properties
+@@ -51,6 +51,10 @@ spring.jackson.deserialization.fail-on-null-for-primitives=false
+ # the start of the stay / tour, or a tour's minimum deadline while it is ahead
+ app.booking.owner-approval-timeout=24h
+ app.booking.payment-timeout=24h
++# How far ahead (months from today) a stay can be booked, a tour date created or nights blocked
++app.booking.max-months-ahead=3
++# Booking requests one guest may have waiting for hosts at once (each holds dates / places for up to 24h)
++app.booking.max-pending-requests=5
+ # Scheduler (spec 8): pause between two runs (expiry, tour minimum, completion)
+ app.booking.scheduler-delay=PT1M
+ app.scheduling.enabled=true
+@@ -59,6 +63,9 @@ app.scheduling.enabled=true
+ # Local development and tests only, never in production.
+ app.payments.simulated=${PAYMENTS_SIMULATED:false}
+ 
++# Requests per minute from one IP on the public auth routes (RateLimitFilter); off in tests
++app.rate-limit.enabled=true
++
+ # CORS: frontend origins allowed to call the API (comma separated)
+ app.cors.allowed-origins=http://localhost:3000,http://localhost:5173
+ 
+diff --git a/src/test/java/com/villagebooker/controller/auth/PasswordResetFlowTest.java b/src/test/java/com/villagebooker/controller/auth/PasswordResetFlowTest.java
+index b0d8374..38a9154 100644
+--- a/src/test/java/com/villagebooker/controller/auth/PasswordResetFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/auth/PasswordResetFlowTest.java
+@@ -1,5 +1,6 @@
+ package com.villagebooker.controller.auth;
+ 
++import com.jayway.jsonpath.JsonPath;
+ import com.villagebooker.model.EmailMessage;
+ import com.villagebooker.model.PasswordResetToken;
+ import com.villagebooker.model.User;
+@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.context.SpringBootTest;
+ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
++import org.springframework.http.HttpHeaders;
+ import org.springframework.http.MediaType;
+ import org.springframework.test.web.servlet.MockMvc;
+ import org.springframework.test.web.servlet.ResultActions;
+@@ -24,6 +26,7 @@ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+@@ -53,16 +56,19 @@ class PasswordResetFlowTest {
+ 
+     private String email;
+     private Long userId;
++    private String loginToken;
+ 
+     @BeforeEach
+     void setUp() throws Exception {
+         email = "test-" + UUID.randomUUID() + "@example.com";
+-        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
++        String registered = mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                         .content("""
+                                 {"email": "%s", "password": "old-password-1", "firstName": "Ana", "lastName": "Anić",
+                                  "acceptTerms": true}
+                                 """.formatted(email)))
+-                .andExpect(status().isCreated());
++                .andExpect(status().isCreated())
++                .andReturn().getResponse().getContentAsString();
++        loginToken = JsonPath.read(registered, "$.accessToken");
+         userId = userRepo.findByEmail(email).orElseThrow().getId();
+         // the confirmation email from registration is not what these tests look at
+         emailRepo.deleteAll(emails());
+@@ -80,9 +86,14 @@ class PasswordResetFlowTest {
+         assertThat(tokenRepo.findAll()).extracting(PasswordResetToken::getTokenHash)
+                 .doesNotContain(token).anySatisfy(h -> assertThat(h).hasSize(64));
+ 
++        mvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + loginToken))
++                .andExpect(status().isOk());
+         reset(token, "new-password-2").andExpect(status().isNoContent());
+         login("new-password-2").andExpect(status().isOk());
+         login("old-password-1").andExpect(status().isUnauthorized());
++        // whoever had the account before the reset is logged out at once
++        mvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + loginToken))
++                .andExpect(status().isUnauthorized());
+ 
+         reset(token, "third-password-3")
+                 .andExpect(status().isBadRequest())
+diff --git a/src/test/java/com/villagebooker/controller/booking/BookingCancellationFlowTest.java b/src/test/java/com/villagebooker/controller/booking/BookingCancellationFlowTest.java
+index b3cffa3..8391c28 100644
+--- a/src/test/java/com/villagebooker/controller/booking/BookingCancellationFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/booking/BookingCancellationFlowTest.java
+@@ -268,7 +268,8 @@ class BookingCancellationFlowTest {
+         assertDate(dateId, 12, TourDateStatus.FULL);
+ 
+         cancelAsGuest(guest, first, null).andExpect(status().isOk());
+-        assertDate(dateId, 10, TourDateStatus.CONFIRMED);
++        // before the minimum deadline a date that is not full is OPEN (the scheduler confirms it at the deadline)
++        assertDate(dateId, 10, TourDateStatus.OPEN);
+         bookings.bookTour(support.userToken(), dateId, 2).andExpect(status().isCreated());
+     }
+ 
+@@ -284,7 +285,7 @@ class BookingCancellationFlowTest {
+         String leaver = support.userToken();
+         Long left = BookingTestSupport.idOf(bookings.bookTour(leaver, dateId, 1).andExpect(status().isCreated()));
+         cancelAsGuest(leaver, left, null).andExpect(status().isOk());
+-        assertDate(dateId, 5, TourDateStatus.CONFIRMED);
++        assertDate(dateId, 5, TourDateStatus.OPEN);
+ 
+         cancelDate(owner, tourId, dateId, "Nevreme na Drini")
+                 .andExpect(status().isOk())
+diff --git a/src/test/java/com/villagebooker/controller/booking/BookingFlowTest.java b/src/test/java/com/villagebooker/controller/booking/BookingFlowTest.java
+index 1a0182c..82efc26 100644
+--- a/src/test/java/com/villagebooker/controller/booking/BookingFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/booking/BookingFlowTest.java
+@@ -30,6 +30,7 @@ import java.time.LocalDate;
+ import static com.villagebooker.controller.booking.BookingTestSupport.BOOKINGS;
+ import static com.villagebooker.controller.listing.ListingTestSupport.OWNER;
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.startsWith;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+@@ -140,9 +141,11 @@ class BookingFlowTest {
+         bookings.bookTour(guest, dateId, 1)
+                 .andExpect(jsonPath("$.expiresAt").value(AppTime.startOfDay(start.minusDays(2)).toString()));
+ 
+-        // after the minimum deadline only the start of the tour limits it
++        // after the minimum deadline (the date confirmed by the scheduler) only the start of the tour limits it
+         TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+         date.setMinGuestsDeadline(Instant.now().minusSeconds(60));
++        date.setStatus(TourDateStatus.CONFIRMED);
++        date.setConfirmedAt(Instant.now().minusSeconds(30));
+         tourDateRepo.saveAndFlush(date);
+         Instant before = Instant.now();
+         String body = bookings.bookTour(support.userToken(), dateId, 1)
+@@ -215,8 +218,12 @@ class BookingFlowTest {
+         // the host needs time to answer: arrival tomorrow at the earliest
+         bookings.bookAccommodation(guest, listingId, today, today.plusDays(1), 2)
+                 .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"));
+-        bookings.bookAccommodation(guest, listingId, today.plusDays(365), today.plusDays(367), 2)
+-                .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"));
++        // the last night at most 3 months ahead (app.booking.max-months-ahead)
++        bookings.bookAccommodation(guest, listingId, today.plusMonths(3), today.plusMonths(3).plusDays(2), 2)
++                .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"))
++                .andExpect(jsonPath("$.params.maxMonths").value(3));
++        bookings.bookAccommodation(guest, listingId, today.plusMonths(3).minusDays(1), today.plusMonths(3).plusDays(1), 2)
++                .andExpect(status().isCreated());
+         mvc.perform(post(BOOKINGS + "/accommodations")
+                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + guest)
+                         .contentType(MediaType.APPLICATION_JSON)
+@@ -229,6 +236,42 @@ class BookingFlowTest {
+                 .andExpect(status().isCreated());
+     }
+ 
++    // the minimum is being decided: a new request would count in it, so the date takes none until the scheduler ran
++    @Test
++    void openDatePastItsDeadlineTakesNoBookings() throws Exception {
++        Long tourId = approved(support.createTour(owner));
++        Long dateId = bookings.createDate(owner, tourId, today().plusDays(20));
++        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
++        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
++        tourDateRepo.saveAndFlush(date);
++
++        bookings.bookTour(guest, dateId, 1)
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("TOUR_DATE_NOT_BOOKABLE"));
++    }
++
++    // every request holds the nights for up to a day: at most 5 waiting for hosts at once (app.booking.max-pending-requests)
++    @Test
++    void aGuestHasAtMostFiveRequestsWaitingAtOnce() throws Exception {
++        Long listingId = approved(support.createAccommodation(owner));
++        LocalDate arrival = today().plusDays(10);
++        Long first = null;
++        for (int i = 0; i < 5; i++) {
++            Long id = bookings.book(guest, listingId, arrival.plusDays(2L * i), arrival.plusDays(2L * i + 1), 2);
++            first = first == null ? id : first;
++        }
++
++        bookings.bookAccommodation(guest, listingId, arrival.plusDays(20), arrival.plusDays(21), 2)
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("TOO_MANY_PENDING_BOOKINGS"))
++                .andExpect(jsonPath("$.params.max").value(5));
++
++        // once the host answers one, there is room again
++        bookings.approve(owner, first).andExpect(status().isOk());
++        bookings.bookAccommodation(guest, listingId, arrival.plusDays(20), arrival.plusDays(21), 2)
++                .andExpect(status().isCreated());
++    }
++
+     @Test
+     void tourBookingsFillTheDate() throws Exception {
+         Long tourId = approved(support.createTour(owner));
+@@ -240,11 +283,14 @@ class BookingFlowTest {
+                 .andExpect(jsonPath("$.tourDateId").value(dateId))
+                 .andExpect(jsonPath("$.endDate").value(today().plusDays(21).toString()))
+                 .andExpect(jsonPath("$.departureDate").doesNotExist())
++                .andExpect(jsonPath("$.startTime").value(startsWith("09:00")))
++                .andExpect(jsonPath("$.endTime").doesNotExist())
+                 .andExpect(jsonPath("$.totalPrice").value(3500));
+         assertDate(dateId, 1, TourDateStatus.OPEN);
+ 
++        // the minimum (2) is reached, but the date is confirmed only at its deadline (scheduler)
+         bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated());
+-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
++        assertDate(dateId, 2, TourDateStatus.OPEN);
+ 
+         bookings.bookTour(support.userToken(), dateId, 11)
+                 .andExpect(status().isConflict())
+diff --git a/src/test/java/com/villagebooker/controller/listing/AdminListingRemovalFlowTest.java b/src/test/java/com/villagebooker/controller/listing/AdminListingRemovalFlowTest.java
+index 758df06..e7a5d72 100644
+--- a/src/test/java/com/villagebooker/controller/listing/AdminListingRemovalFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/listing/AdminListingRemovalFlowTest.java
+@@ -128,6 +128,21 @@ class AdminListingRemovalFlowTest {
+         assertThat(last.getChangedBy().getRole().name()).isEqualTo("ADMIN");
+     }
+ 
++    // a removed listing takes no new bookings, so a request still waiting is not approved either (it expires)
++    @Test
++    void hostCannotApproveARequestOfARemovedListing() throws Exception {
++        Long listingId = approved(support.createAccommodation(owner));
++        Long request = bookings.book(guest, listingId, d, d.plusDays(2), 2);
++        remove(listingId, "Fraud").andExpect(status().isOk());
++
++        bookings.approve(owner, request)
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("LISTING_NOT_BOOKABLE"))
++                .andExpect(jsonPath("$.params.status").value("REMOVED_BY_ADMIN"));
++        assertThat(bookingRepo.findById(request).orElseThrow().getStatus())
++                .isEqualTo(BookingStatus.AWAITING_OWNER_APPROVAL);
++    }
++
+     @Test
+     void anyStatusExceptDeletedCanBeRemovedOnce() throws Exception {
+         Long pending = support.createAccommodation(owner);
+diff --git a/src/test/java/com/villagebooker/controller/listing/ChangeRequestFlowTest.java b/src/test/java/com/villagebooker/controller/listing/ChangeRequestFlowTest.java
+index 7b49e65..cc5156f 100644
+--- a/src/test/java/com/villagebooker/controller/listing/ChangeRequestFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/listing/ChangeRequestFlowTest.java
+@@ -1,6 +1,7 @@
+ package com.villagebooker.controller.listing;
+ 
+ import com.jayway.jsonpath.JsonPath;
++import com.villagebooker.common.time.AppTime;
+ import com.villagebooker.config.TermsProperties;
+ import com.villagebooker.enums.listing.ListingStatus;
+ import com.villagebooker.model.ListingStatusHistory;
+@@ -19,6 +20,7 @@ import org.springframework.test.web.servlet.MockMvc;
+ import org.springframework.test.web.servlet.ResultActions;
+ import org.springframework.transaction.annotation.Transactional;
+ 
++import java.time.LocalDate;
+ import java.util.List;
+ 
+ import static com.villagebooker.controller.listing.ListingTestSupport.ADMIN_CHANGE_REQUESTS;
+@@ -239,6 +241,36 @@ class ChangeRequestFlowTest {
+                 .andExpect(jsonPath("$.code").value("CHANGE_REQUEST_NOT_FOUND"));
+     }
+ 
++    // team decision: a changed group size (or duration) counts only for dates created afterward
++    @Test
++    void approvedChangeOfATourKeepsTheExistingDatesAsTheyWere() throws Exception {
++        String owner = support.ownerToken();
++        String admin = support.adminToken();
++        Long listingId = approvedTour(owner, admin);
++        String dates = OWNER + "/tours/" + listingId + "/dates";
++        String old = LocalDate.now(AppTime.ZONE).plusDays(20).toString();
++        String later = LocalDate.now(AppTime.ZONE).plusDays(30).toString();
++        createDate(owner, dates, old).andExpect(jsonPath("$.maxGuests").value(12));
++
++        approve(admin, idOf(requestTourChange(owner, listingId, CHANGED_TOUR))).andExpect(status().isOk());
++        createDate(owner, dates, later).andExpect(jsonPath("$.maxGuests").value(10));
++
++        mvc.perform(get(dates).header(HttpHeaders.AUTHORIZATION, "Bearer " + owner))
++                .andExpect(jsonPath("$[0].startDate").value(old))
++                .andExpect(jsonPath("$[0].maxGuests").value(12))
++                .andExpect(jsonPath("$[0].freePlaces").value(12))
++                .andExpect(jsonPath("$[1].maxGuests").value(10));
++    }
++
++    private ResultActions createDate(String owner, String dates, String start) throws Exception {
++        return mvc.perform(post(dates)
++                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + owner)
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"startDate\": \"%s\", \"startTime\": \"09:00\", \"minGuestsDeadlineDaysBefore\": 2}"
++                                .formatted(start)))
++                .andExpect(status().isCreated());
++    }
++
+     private Long approvedTour(String owner, String admin) throws Exception {
+         Long id = support.createTour(owner);
+         support.approveListing(admin, id).andExpect(status().isOk());
+diff --git a/src/test/java/com/villagebooker/controller/listing/ListingLifecycleFlowTest.java b/src/test/java/com/villagebooker/controller/listing/ListingLifecycleFlowTest.java
+index 7e8a4a6..42551eb 100644
+--- a/src/test/java/com/villagebooker/controller/listing/ListingLifecycleFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/listing/ListingLifecycleFlowTest.java
+@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.ResultActions;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ import java.time.Clock;
++import java.time.Instant;
+ import java.time.LocalDate;
+ import java.util.Comparator;
+ import java.util.List;
+@@ -277,10 +278,12 @@ class ListingLifecycleFlowTest {
+         Long running = bookings.createDate(owner, tourId, today.plusDays(30));
+         Long onTour = idOf(bookings.bookTour(support.userToken(), running, 2).andExpect(status().isCreated()));
+         bookings.approve(owner, onTour).andExpect(status().isOk());
+-        // the 2-day tour started yesterday and ends today
++        // the 2-day tour started yesterday and ends today (confirmed by the scheduler at its deadline)
+         TourDate date = tourDateRepo.findById(running).orElseThrow();
+         date.setStartDate(today.minusDays(1));
+         date.setEndDate(today);
++        date.setStatus(TourDateStatus.CONFIRMED);
++        date.setConfirmedAt(Instant.now().minusSeconds(60));
+         tourDateRepo.saveAndFlush(date);
+         dates(onTour, today.minusDays(1), today);
+ 
+diff --git a/src/test/java/com/villagebooker/controller/tour/TourDateFlowTest.java b/src/test/java/com/villagebooker/controller/tour/TourDateFlowTest.java
+index 90df717..8e21e00 100644
+--- a/src/test/java/com/villagebooker/controller/tour/TourDateFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/tour/TourDateFlowTest.java
+@@ -76,6 +76,9 @@ class TourDateFlowTest {
+                 .andExpect(jsonPath("$.status").value("OPEN"))
+                 .andExpect(jsonPath("$.bookedCount").value(0))
+                 .andExpect(jsonPath("$.freePlaces").value(12))
++                .andExpect(jsonPath("$.minGuests").value(2))
++                .andExpect(jsonPath("$.maxGuests").value(12))
++                .andExpect(jsonPath("$.confirmedAt").doesNotExist())
+                 .andExpect(jsonPath("$.minGuestsDeadline").value(AppTime.startOfDay(start.minusDays(3)).toString()));
+ 
+         mvc.perform(get(dates(tourId)).header(HttpHeaders.AUTHORIZATION, "Bearer " + owner))
+@@ -115,6 +118,13 @@ class TourDateFlowTest {
+         createDate(owner, tourId, today().plusDays(1), 2)
+                 .andExpect(status().isBadRequest())
+                 .andExpect(jsonPath("$.code").value("TOUR_DATE_DEADLINE_PASSED"));
++
++        // at most 3 months ahead (app.booking.max-months-ahead)
++        createDate(owner, tourId, today().plusMonths(3).plusDays(1), 2)
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("TOUR_DATE_TOO_FAR_AHEAD"))
++                .andExpect(jsonPath("$.params.maxMonths").value(3));
++        createDate(owner, tourId, today().plusMonths(3), 2).andExpect(status().isCreated());
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/villagebooker/controller/user/BecomeHostFlowTest.java b/src/test/java/com/villagebooker/controller/user/BecomeHostFlowTest.java
+index c3a5341..ff84fdb 100644
+--- a/src/test/java/com/villagebooker/controller/user/BecomeHostFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/user/BecomeHostFlowTest.java
+@@ -64,9 +64,9 @@ class BecomeHostFlowTest {
+         assertThat(user.getHostTermsVersion()).isEqualTo(terms.hostVersion());
+         assertThat(user.getHostTermsAcceptedAt()).isNotNull();
+ 
+-        // the new token carries OWNER, the old one still says USER until it expires
++        // the role is read from the database for every request, so the old token is a host's at once too
+         probeOwner(newToken).andExpect(status().isOk());
+-        probeOwner(oldToken).andExpect(status().isForbidden());
++        probeOwner(oldToken).andExpect(status().isOk());
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/villagebooker/controller/user/FavoriteFlowTest.java b/src/test/java/com/villagebooker/controller/user/FavoriteFlowTest.java
+index 112a9a3..3c77fec 100644
+--- a/src/test/java/com/villagebooker/controller/user/FavoriteFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/user/FavoriteFlowTest.java
+@@ -190,7 +190,10 @@ class FavoriteFlowTest {
+ 
+         String tooMany = LongStream.rangeClosed(1, 101).mapToObj(Long::toString).collect(Collectors.joining(","));
+         mvc.perform(get(FAVORITES + "/ids?listingIds=" + tooMany).header(HttpHeaders.AUTHORIZATION, "Bearer " + user))
+-                .andExpect(status().isBadRequest());
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
++                .andExpect(jsonPath("$.errors.listingIds.code").value("Size"))
++                .andExpect(jsonPath("$.errors.listingIds.params.max").value(100));
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/villagebooker/controller/user/ProfileFlowTest.java b/src/test/java/com/villagebooker/controller/user/ProfileFlowTest.java
+index c2fa2cf..5d1d3b9 100644
+--- a/src/test/java/com/villagebooker/controller/user/ProfileFlowTest.java
++++ b/src/test/java/com/villagebooker/controller/user/ProfileFlowTest.java
+@@ -104,10 +104,15 @@ class ProfileFlowTest {
+     void passwordChangesWithTheCurrentPassword() throws Exception {
+         String email = email(user);
+ 
+-        changePassword(user, PASSWORD, "new-secret-456").andExpect(status().isNoContent());
++        String newToken = JsonPath.read(changePassword(user, PASSWORD, "new-secret-456")
++                .andExpect(status().isOk())
++                .andReturn().getResponse().getContentAsString(), "$.accessToken");
+ 
+         login(email, "new-secret-456").andExpect(status().isOk());
+         login(email, PASSWORD).andExpect(status().isUnauthorized());
++        // every earlier token (another device, a stolen one) stops working at once; the new one works
++        me(user).andExpect(status().isUnauthorized());
++        me(newToken).andExpect(status().isOk());
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/villagebooker/security/JwtServiceTest.java b/src/test/java/com/villagebooker/security/JwtServiceTest.java
+index 1bf6b80..96314c7 100644
+--- a/src/test/java/com/villagebooker/security/JwtServiceTest.java
++++ b/src/test/java/com/villagebooker/security/JwtServiceTest.java
+@@ -28,7 +28,7 @@ class JwtServiceTest {
+ 
+         assertThat(token.expiresAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
+         assertThat(jwtService.parse(token.token()))
+-                .contains(new AuthUser(42L, "ana@example.com", Role.OWNER));
++                .contains(new JwtService.ParsedToken(42L, "ana@example.com", Role.OWNER, 0));
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/villagebooker/security/RateLimiterTest.java b/src/test/java/com/villagebooker/security/RateLimiterTest.java
+new file mode 100644
+index 0000000..601549c
+--- /dev/null
++++ b/src/test/java/com/villagebooker/security/RateLimiterTest.java
+@@ -0,0 +1,65 @@
++package com.villagebooker.security;
++
++import org.junit.jupiter.api.Test;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneId;
++import java.time.ZoneOffset;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class RateLimiterTest {
++
++    private static final Instant START = Instant.parse("2026-12-16T10:00:00Z");
++
++    @Test
++    void allowsTheLimitInOneWindowThenSaysHowLongToWait() {
++        RateLimiter limiter = new RateLimiter(Clock.fixed(START, ZoneOffset.UTC), Duration.ofMinutes(1));
++
++        for (int i = 0; i < 3; i++) {
++            assertThat(limiter.tryAcquire("login|1.2.3.4", 3)).isZero();
++        }
++        assertThat(limiter.tryAcquire("login|1.2.3.4", 3)).isEqualTo(60);
++        // another address or route has its own count
++        assertThat(limiter.tryAcquire("login|5.6.7.8", 3)).isZero();
++        assertThat(limiter.tryAcquire("register|1.2.3.4", 3)).isZero();
++    }
++
++    @Test
++    void aNewWindowStartsAfterTheOldOneEnds() {
++        MovableClock clock = new MovableClock(START);
++        RateLimiter limiter = new RateLimiter(clock, Duration.ofMinutes(1));
++
++        assertThat(limiter.tryAcquire("k", 1)).isZero();
++        clock.now = START.plusSeconds(45);
++        assertThat(limiter.tryAcquire("k", 1)).isEqualTo(15);
++        clock.now = START.plusSeconds(60);
++        assertThat(limiter.tryAcquire("k", 1)).isZero();
++    }
++
++    private static final class MovableClock extends Clock {
++
++        private Instant now;
++
++        private MovableClock(Instant now) {
++            this.now = now;
++        }
++
++        @Override
++        public ZoneId getZone() {
++            return ZoneOffset.UTC;
++        }
++
++        @Override
++        public Clock withZone(ZoneId zone) {
++            return this;
++        }
++
++        @Override
++        public Instant instant() {
++            return now;
++        }
++    }
++}
+diff --git a/src/test/java/com/villagebooker/service/booking/BookingJobsFlowTest.java b/src/test/java/com/villagebooker/service/booking/BookingJobsFlowTest.java
+index 40fe37b..03d77f3 100644
+--- a/src/test/java/com/villagebooker/service/booking/BookingJobsFlowTest.java
++++ b/src/test/java/com/villagebooker/service/booking/BookingJobsFlowTest.java
+@@ -138,25 +138,26 @@ class BookingJobsFlowTest {
+         Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
+         Long first = idOf(bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated()));
+         bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated());
+-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
++        // enough guests, but the minimum is decided only at the deadline
++        assertDate(dateId, 2, TourDateStatus.OPEN);
+ 
+         expiresAt(first, Instant.now().minusSeconds(1));
+         jobs.expire(first);
+ 
+-        // below the minimum (2) before the deadline: open again
+         assertDate(dateId, 1, TourDateStatus.OPEN);
+     }
+ 
+     // A request is cut to the deadline, so at the deadline it expires and the date is counted without it:
+-    // only the approved booking is left, below the minimum, and the date is cancelled.
++    // only the approved booking is left, below the minimum, and the date is cancelled. The scheduler's expiry step
++    // has not run here: settleMinimum expires the request itself.
+     @Test
+-    void requestExpiringAtTheDeadlineDoesNotSaveTheDate() throws Exception {
++    void requestStillWaitingAtTheDeadlineDoesNotSaveTheDate() throws Exception {
+         Long tourId = approved(support.createTour(owner));
+         Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
+         Long approvedBooking = idOf(bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated()));
+         bookings.approve(owner, approvedBooking).andExpect(status().isOk());
+         Long request = idOf(bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated()));
+-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
++        assertDate(dateId, 2, TourDateStatus.OPEN);
+ 
+         Instant deadline = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.MICROS);
+         TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+@@ -164,16 +165,34 @@ class BookingJobsFlowTest {
+         tourDateRepo.saveAndFlush(date);
+         expiresAt(request, deadline);
+ 
+-        jobs.expire(request);
+-        assertDate(dateId, 1, TourDateStatus.OPEN);
+-        assertThat(jobs.datesPastMinimumDeadline()).contains(dateId);
+-        jobs.cancelBelowMinimum(dateId);
++        assertThat(jobs.datesToSettle()).contains(dateId);
++        jobs.settleMinimum(dateId);
+ 
+         assertDate(dateId, 0, TourDateStatus.CANCELLED);
+         assertThat(statusOf(approvedBooking)).isEqualTo(BookingStatus.CANCELLED_MIN_NOT_REACHED);
+         assertThat(statusOf(request)).isEqualTo(BookingStatus.EXPIRED);
+     }
+ 
++    @Test
++    void dateWithEnoughApprovedGuestsIsConfirmedAtTheDeadline() throws Exception {
++        Long tourId = approved(support.createTour(owner));
++        Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
++        Long booking = idOf(bookings.bookTour(guest, dateId, 2).andExpect(status().isCreated()));
++        bookings.approve(owner, booking).andExpect(status().isOk());
++        assertDate(dateId, 2, TourDateStatus.OPEN);
++
++        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
++        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
++        tourDateRepo.saveAndFlush(date);
++        jobs.settleMinimum(dateId);
++
++        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
++        assertThat(tourDateRepo.findById(dateId).orElseThrow().getConfirmedAt()).isNotNull();
++        assertThat(statusOf(booking)).isEqualTo(BookingStatus.CONFIRMED);
++        // settled once: not picked up again
++        assertThat(jobs.datesToSettle()).doesNotContain(dateId);
++    }
++
+     // deadline 0 days before = the start of the first day, so the scheduler cancels on the day the tour starts
+     @Test
+     void dateBelowMinimumIsCancelledWithAFullRefund() throws Exception {
+@@ -193,7 +212,7 @@ class BookingJobsFlowTest {
+         booking.setStartDate(today);
+         bookingRepo.saveAndFlush(booking);
+ 
+-        jobs.cancelBelowMinimum(dateId);
++        jobs.settleMinimum(dateId);
+ 
+         assertDate(dateId, 0, TourDateStatus.CANCELLED);
+         booking = bookingRepo.findById(paid).orElseThrow();
+@@ -206,22 +225,15 @@ class BookingJobsFlowTest {
+     }
+ 
+     @Test
+-    void dateIsNotCancelledBeforeTheDeadlineOrWhenConfirmed() throws Exception {
++    void dateIsNotSettledBeforeTheDeadline() throws Exception {
+         Long tourId = approved(support.createTour(owner));
+         Long open = bookings.createDate(owner, tourId, today.plusDays(10));
+         bookings.bookTour(guest, open, 1).andExpect(status().isCreated());
+-        Long confirmed = bookings.createDate(owner, tourId, today.plusDays(20));
+-        bookings.bookTour(guest, confirmed, 2).andExpect(status().isCreated());
+-        TourDate date = tourDateRepo.findById(confirmed).orElseThrow();
+-        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
+-        tourDateRepo.saveAndFlush(date);
+ 
+-        assertThat(jobs.datesPastMinimumDeadline()).doesNotContain(open, confirmed);
+-        jobs.cancelBelowMinimum(open);
+-        jobs.cancelBelowMinimum(confirmed);
++        assertThat(jobs.datesToSettle()).doesNotContain(open);
++        jobs.settleMinimum(open);
+ 
+         assertDate(open, 1, TourDateStatus.OPEN);
+-        assertDate(confirmed, 2, TourDateStatus.CONFIRMED);
+     }
+ 
+     @Test
+@@ -258,21 +270,24 @@ class BookingJobsFlowTest {
+     void tourDateThatTookPlaceIsCompleted() throws Exception {
+         Long tourId = approved(support.createTour(owner));
+         Long held = bookings.createDate(owner, tourId, today.plusDays(10));
+-        bookings.bookTour(guest, held, 2).andExpect(status().isCreated());
++        Long booking = idOf(bookings.bookTour(guest, held, 2).andExpect(status().isCreated()));
++        bookings.approve(owner, booking).andExpect(status().isOk());
+         Long empty = bookings.createDate(owner, tourId, today.plusDays(20));
+         for (Long dateId : new Long[]{held, empty}) {
+             TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+             date.setStartDate(today.minusDays(2));
+             date.setEndDate(today.minusDays(1));
++            date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
+             tourDateRepo.saveAndFlush(date);
+         }
++        jobs.settleMinimum(held);
+ 
+         assertThat(jobs.datesToComplete()).contains(held).doesNotContain(empty);
+         jobs.completeDate(held);
+         jobs.completeDate(empty);
+ 
+         assertDate(held, 2, TourDateStatus.COMPLETED);
+-        // an OPEN date is cancelled at its deadline, never completed
++        // an OPEN date is cancelled at its deadline (not settled here), never completed
+         assertDate(empty, 0, TourDateStatus.OPEN);
+     }
+ 
+diff --git a/src/test/java/com/villagebooker/service/booking/BookingSchedulerTest.java b/src/test/java/com/villagebooker/service/booking/BookingSchedulerTest.java
+index 9241ae2..24aa703 100644
+--- a/src/test/java/com/villagebooker/service/booking/BookingSchedulerTest.java
++++ b/src/test/java/com/villagebooker/service/booking/BookingSchedulerTest.java
+@@ -19,7 +19,7 @@ class BookingSchedulerTest {
+     @Test
+     void stepsRunInOrder() {
+         when(jobs.bookingsToExpire()).thenReturn(List.of(1L));
+-        when(jobs.datesPastMinimumDeadline()).thenReturn(List.of(2L));
++        when(jobs.datesToSettle()).thenReturn(List.of(2L));
+         when(jobs.bookingsToComplete()).thenReturn(List.of(3L));
+         when(jobs.datesToComplete()).thenReturn(List.of(4L));
+ 
+@@ -27,8 +27,8 @@ class BookingSchedulerTest {
+ 
+         InOrder order = inOrder(jobs);
+         order.verify(jobs).expire(1L);
+-        order.verify(jobs).datesPastMinimumDeadline();
+-        order.verify(jobs).cancelBelowMinimum(2L);
++        order.verify(jobs).datesToSettle();
++        order.verify(jobs).settleMinimum(2L);
+         order.verify(jobs).complete(3L);
+         order.verify(jobs).completeDate(4L);
+     }
+@@ -36,7 +36,7 @@ class BookingSchedulerTest {
+     @Test
+     void oneFailingItemDoesNotStopTheOthers() {
+         when(jobs.bookingsToExpire()).thenReturn(List.of(1L, 2L));
+-        when(jobs.datesPastMinimumDeadline()).thenReturn(List.of());
++        when(jobs.datesToSettle()).thenReturn(List.of());
+         when(jobs.bookingsToComplete()).thenReturn(List.of(3L));
+         when(jobs.datesToComplete()).thenReturn(List.of());
+         doThrow(new IllegalStateException("boom")).when(jobs).expire(1L);
+diff --git a/src/test/java/com/villagebooker/service/booking/TourDateSeatsTest.java b/src/test/java/com/villagebooker/service/booking/TourDateSeatsTest.java
+index 2924227..6981a6b 100644
+--- a/src/test/java/com/villagebooker/service/booking/TourDateSeatsTest.java
++++ b/src/test/java/com/villagebooker/service/booking/TourDateSeatsTest.java
+@@ -1,7 +1,6 @@
+ package com.villagebooker.service.booking;
+ 
+ import com.villagebooker.enums.tour.TourDateStatus;
+-import com.villagebooker.model.Tour;
+ import com.villagebooker.model.TourDate;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -10,83 +9,55 @@ import java.time.Instant;
+ import static org.assertj.core.api.Assertions.assertThat;
+ 
+ // spec 5.1 on a tour of 4..10 guests per date
++// The minimum is decided by the scheduler at the deadline (confirmedAt); here only the places and FULL.
+ class TourDateSeatsTest {
+ 
+-    private static final Instant DEADLINE = Instant.parse("2026-12-01T00:00:00Z");
+-    private static final Instant BEFORE_DEADLINE = DEADLINE.minusSeconds(1);
+-    private static final Instant AFTER_DEADLINE = DEADLINE.plusSeconds(1);
++    private static final Instant CONFIRMED_AT = Instant.parse("2026-12-01T00:00:00Z");
+ 
+     @Test
+-    void dateIsConfirmedAtTheMinimumAndFullAtTheMaximum() {
+-        TourDate date = date(0, TourDateStatus.OPEN);
++    void beforeTheDeadlineADateStaysOpenUntilItIsFull() {
++        TourDate date = date(0, TourDateStatus.OPEN, null);
+ 
+-        TourDateSeats.take(date, 3);
+-        assertDate(date, 3, TourDateStatus.OPEN);
+-        TourDateSeats.take(date, 1);
+-        assertDate(date, 4, TourDateStatus.CONFIRMED);
+-        TourDateSeats.take(date, 5);
+-        assertDate(date, 9, TourDateStatus.CONFIRMED);
+-        TourDateSeats.take(date, 1);
++        TourDateSeats.take(date, 4);
++        assertDate(date, 4, TourDateStatus.OPEN);
++        TourDateSeats.take(date, 6);
+         assertDate(date, 10, TourDateStatus.FULL);
+     }
+ 
+     @Test
+-    void releasingFromAFullDateConfirmsIt() {
+-        TourDate date = date(10, TourDateStatus.FULL);
+-        TourDateSeats.release(date, 2, BEFORE_DEADLINE);
+-        assertDate(date, 8, TourDateStatus.CONFIRMED);
++    void releasingFromAFullDateBeforeTheDeadlineOpensIt() {
++        TourDate date = date(10, TourDateStatus.FULL, null);
++        TourDateSeats.release(date, 2);
++        assertDate(date, 8, TourDateStatus.OPEN);
+     }
+ 
+     @Test
+-    void belowTheMinimumBeforeTheDeadlineTheDateIsOpenAgain() {
+-        TourDate date = date(5, TourDateStatus.CONFIRMED);
+-        TourDateSeats.release(date, 2, BEFORE_DEADLINE);
+-        assertDate(date, 3, TourDateStatus.OPEN);
++    void aConfirmedDateStaysConfirmedEvenBelowTheMinimum() {
++        TourDate date = date(5, TourDateStatus.CONFIRMED, CONFIRMED_AT);
++        TourDateSeats.release(date, 4);
++        assertDate(date, 1, TourDateStatus.CONFIRMED);
+ 
+-        TourDate full = date(10, TourDateStatus.FULL);
+-        TourDateSeats.release(full, 8, BEFORE_DEADLINE);
+-        assertDate(full, 2, TourDateStatus.OPEN);
+-    }
+-
+-    @Test
+-    void afterTheDeadlineAConfirmedDateStaysConfirmed() {
+-        TourDate date = date(5, TourDateStatus.CONFIRMED);
+-        TourDateSeats.release(date, 2, AFTER_DEADLINE);
+-        assertDate(date, 3, TourDateStatus.CONFIRMED);
+-
+-        TourDate full = date(10, TourDateStatus.FULL);
+-        TourDateSeats.release(full, 8, AFTER_DEADLINE);
++        TourDate full = date(10, TourDateStatus.FULL, CONFIRMED_AT);
++        TourDateSeats.release(full, 8);
+         assertDate(full, 2, TourDateStatus.CONFIRMED);
++        TourDateSeats.take(full, 8);
++        assertDate(full, 10, TourDateStatus.FULL);
+     }
+ 
+     @Test
+-    void releasingKeepsAnOpenOrCancelledStatus() {
+-        TourDate open = date(3, TourDateStatus.OPEN);
+-        TourDateSeats.release(open, 3, BEFORE_DEADLINE);
+-        assertDate(open, 0, TourDateStatus.OPEN);
+-
+-        TourDate cancelled = date(6, TourDateStatus.CANCELLED);
+-        TourDateSeats.release(cancelled, 6, BEFORE_DEADLINE);
++    void releasingKeepsACancelledStatus() {
++        TourDate cancelled = date(6, TourDateStatus.CANCELLED, null);
++        TourDateSeats.release(cancelled, 6);
+         assertDate(cancelled, 0, TourDateStatus.CANCELLED);
+     }
+ 
+-    // a request that expires at the deadline itself (its expiresAt is cut to the deadline) is not counted there
+-    @Test
+-    void placesFreedAtTheDeadlineItselfStillOpenTheDate() {
+-        TourDate date = date(4, TourDateStatus.CONFIRMED);
+-        TourDateSeats.release(date, 1, DEADLINE);
+-        assertDate(date, 3, TourDateStatus.OPEN);
+-    }
+-
+-    private static TourDate date(int booked, TourDateStatus status) {
+-        Tour tour = new Tour();
+-        tour.setMinGuests(4);
+-        tour.setMaxGuests(10);
++    private static TourDate date(int booked, TourDateStatus status, Instant confirmedAt) {
+         TourDate date = new TourDate();
+-        date.setTour(tour);
++        date.setMinGuests(4);
++        date.setMaxGuests(10);
+         date.setBookedCount(booked);
+         date.setStatus(status);
+-        date.setMinGuestsDeadline(DEADLINE);
++        date.setConfirmedAt(confirmedAt);
+         return date;
+     }
+ 
+diff --git a/src/test/java/com/villagebooker/service/notification/NotificationFlowTest.java b/src/test/java/com/villagebooker/service/notification/NotificationFlowTest.java
+index bd0290d..a551cae 100644
+--- a/src/test/java/com/villagebooker/service/notification/NotificationFlowTest.java
++++ b/src/test/java/com/villagebooker/service/notification/NotificationFlowTest.java
+@@ -9,7 +9,10 @@ import com.villagebooker.enums.booking.BookingStatus;
+ import com.villagebooker.enums.listing.ListingStatus;
+ import com.villagebooker.enums.notification.EmailStatus;
+ import com.villagebooker.model.EmailMessage;
++import com.villagebooker.model.TourDate;
+ import com.villagebooker.repo.notification.EmailMessageRepo;
++import com.villagebooker.repo.tour.TourDateRepo;
++import com.villagebooker.service.booking.BookingJobs;
+ import com.villagebooker.repo.user.UserRepo;
+ import com.villagebooker.security.JwtService;
+ import org.junit.jupiter.api.BeforeEach;
+@@ -26,6 +29,7 @@ import org.springframework.test.web.servlet.ResultActions;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ import java.time.Clock;
++import java.time.Instant;
+ import java.time.LocalDate;
+ import java.util.List;
+ 
+@@ -74,6 +78,12 @@ class NotificationFlowTest {
+     @Autowired
+     private EmailMessageRepo emailRepo;
+ 
++    @Autowired
++    private TourDateRepo tourDateRepo;
++
++    @Autowired
++    private BookingJobs jobs;
++
+     private ListingTestSupport support;
+     private BookingTestSupport bookings;
+     private String owner;
+@@ -104,7 +114,7 @@ class NotificationFlowTest {
+         assertThat(created.get(0).getSubject()).isEqualTo("Booking request sent: Brvnara na Tari");
+         assertThat(created.get(0).getBody()).startsWith("Hello Ana,")
+                 .contains("Arrival: " + english(arrival), "Departure: " + english(arrival.plusDays(2)),
+-                        "Total price: 10000.00 RSD");
++                        "Total price: 10,000.00 RSD");
+         assertThat(created.get(1).getSubject()).isEqualTo("Nova rezervacija čeka vašu potvrdu: Brvnara na Tari");
+         assertThat(created.get(1).getBody()).startsWith("Zdravo Ana,").contains("Ana Anić želi da rezerviše")
+                 .doesNotContain("Napomena gosta");
+@@ -112,7 +122,7 @@ class NotificationFlowTest {
+         bookings.approve(owner, bookingId).andExpect(status().isOk());
+         assertThat(mails.bookingStatusChanged(lastStatusChange(BookingStatus.AWAITING_PAYMENT)))
+                 .singleElement()
+-                .satisfies(m -> assertThat(m.getBody()).contains("pay the deposit of 3000.00 RSD by"));
++                .satisfies(m -> assertThat(m.getBody()).contains("pay the deposit of 3,000.00 RSD by"));
+ 
+         bookings.pay(guest, bookingId).andExpect(status().isOk());
+         assertThat(mails.bookingStatusChanged(lastStatusChange(BookingStatus.CONFIRMED)))
+@@ -127,7 +137,7 @@ class NotificationFlowTest {
+                 .singleElement()
+                 .satisfies(m -> {
+                     assertThat(address(m)).isEqualTo(emailOf(guest));
+-                    assertThat(m.getBody()).contains("Reason: Poplava", "everything you paid: 3000.00 RSD");
++                    assertThat(m.getBody()).contains("Reason: Poplava", "everything you paid: 3,000.00 RSD");
+                 });
+     }
+ 
+@@ -171,22 +181,30 @@ class NotificationFlowTest {
+                 });
+     }
+ 
++    // the date is confirmed (and its guests told) only at the minimum deadline, by the scheduler
+     @Test
+-    void reachingTheMinimumConfirmsTheTourDateToItsGuests() throws Exception {
++    void reachingTheMinimumConfirmsTheTourDateToItsGuestsAtTheDeadline() throws Exception {
+         Long tourId = support.createTour(owner);
+         support.approveListing(admin, tourId).andExpect(status().isOk());
+         LocalDate start = AppTime.today(clock).plusDays(20);
+         Long dateId = bookings.createDate(owner, tourId, start);
+ 
+-        bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated());
+-        assertThat(events.stream(TourDateConfirmedEvent.class)).isEmpty();
++        Long first = idOf(bookings.bookTour(guest, dateId, 1));
+         String second = support.userToken();
+-        bookings.bookTour(second, dateId, 1).andExpect(status().isCreated());
++        Long other = idOf(bookings.bookTour(second, dateId, 1));
++        bookings.approve(owner, first).andExpect(status().isOk());
++        bookings.approve(owner, other).andExpect(status().isOk());
++        assertThat(events.stream(TourDateConfirmedEvent.class)).isEmpty();
++
++        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
++        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
++        tourDateRepo.saveAndFlush(date);
++        jobs.settleMinimum(dateId);
+ 
+         assertThat(mails.tourDateConfirmed(single(TourDateConfirmedEvent.class)))
+                 .extracting(NotificationFlowTest::address).containsExactlyInAnyOrder(emailOf(guest), emailOf(second));
+         assertThat(mails.tourDateConfirmed(single(TourDateConfirmedEvent.class)).getFirst().getBody())
+-                .contains("Datum ture: " + serbian(start) + " - " + serbian(start.plusDays(1)));
++                .contains("Datum ture: " + serbian(start) + " u 09:00 - " + serbian(start.plusDays(1)));
+     }
+ 
+     @Test
+diff --git a/src/test/resources/config/application.properties b/src/test/resources/config/application.properties
+index 5ccd2c0..63e75f1 100644
+--- a/src/test/resources/config/application.properties
++++ b/src/test/resources/config/application.properties
+@@ -11,3 +11,6 @@ app.payments.simulated=true
+ # No real email from tests (FakeEmailSender replaces the sender anyway).
+ app.mail.resend-api-key=
+ app.mail.redirect-to=
++
++# Tests register many users from one address; RateLimiterTest checks the limiter itself.
++app.rate-limit.enabled=false

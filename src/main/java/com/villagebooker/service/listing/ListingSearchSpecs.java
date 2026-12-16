@@ -20,6 +20,7 @@ import jakarta.persistence.criteria.Subquery;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,12 +31,11 @@ import java.util.Locale;
 // Closed intervals overlap when a.start <= b.end and b.start <= a.end (spec 1.2).
 final class ListingSearchSpecs {
 
-    private static final List<TourDateStatus> BOOKABLE_DATE = List.of(TourDateStatus.OPEN, TourDateStatus.CONFIRMED);
 
     private ListingSearchSpecs() {
     }
 
-    static <T extends Listing> Specification<T> search(ListingSearchRequest r, LocalDate today) {
+    static <T extends Listing> Specification<T> search(ListingSearchRequest r, LocalDate today, Instant now) {
         return (root, query, cb) -> {
             List<Predicate> where = new ArrayList<>();
             where.add(cb.equal(root.get("status"), ListingStatus.APPROVED));
@@ -48,9 +48,6 @@ final class ListingSearchSpecs {
                         cb.like(cb.lower(root.<String>get("place")), like, '\\'),
                         cb.like(cb.lower(root.<String>get("municipality")), like, '\\')));
             }
-            if (r.guests() != null) {
-                where.add(cb.ge(root.<Integer>get("maxGuests"), r.guests()));
-            }
             if (r.featureIds() != null) {
                 for (Long featureId : r.featureIds()) {
                     where.add(cb.exists(hasFeature(root, query, cb, featureId)));
@@ -62,7 +59,7 @@ final class ListingSearchSpecs {
                 byType.add(root.get("id").in(availableAccommodations(r, query, cb)));
             }
             if (r.type() == null || r.type() == ListingType.TOUR) {
-                byType.add(root.get("id").in(bookableTours(r, today, query, cb)));
+                byType.add(root.get("id").in(bookableTours(r, today, now, query, cb)));
             }
             where.add(cb.or(byType.toArray(Predicate[]::new)));
             return cb.and(where.toArray(Predicate[]::new));
@@ -96,6 +93,7 @@ final class ListingSearchSpecs {
         List<Predicate> where = new ArrayList<>();
         if (r.guests() != null) {
             where.add(cb.le(a.<Integer>get("minGuests"), r.guests()));
+            where.add(cb.ge(a.<Integer>get("maxGuests"), r.guests()));
         }
         if (r.minPrice() != null) {
             where.add(cb.ge(a.<BigDecimal>get("basePricePerNight"), r.minPrice()));
@@ -129,8 +127,9 @@ final class ListingSearchSpecs {
     }
 
     // a tour is shown only with at least one upcoming date that still has room (for the searched dates / guests)
-    private static Subquery<Long> bookableTours(ListingSearchRequest r, LocalDate today, CriteriaQuery<?> query,
-                                                CriteriaBuilder cb) {
+    // a date that takes bookings (TourDate.takesBookings) with enough free places on the date itself (its own maxGuests)
+    private static Subquery<Long> bookableTours(ListingSearchRequest r, LocalDate today, Instant now,
+                                                CriteriaQuery<?> query, CriteriaBuilder cb) {
         Subquery<Long> sq = query.subquery(Long.class);
         Root<Tour> t = sq.from(Tour.class);
         List<Predicate> where = new ArrayList<>();
@@ -145,10 +144,13 @@ final class ListingSearchSpecs {
         Root<TourDate> d = dates.from(TourDate.class);
         List<Predicate> dateWhere = new ArrayList<>();
         dateWhere.add(cb.equal(d.get("tour").get("id"), t.get("id")));
-        dateWhere.add(d.get("status").in(BOOKABLE_DATE));
+        dateWhere.add(cb.or(
+                cb.equal(d.get("status"), TourDateStatus.CONFIRMED),
+                cb.and(cb.equal(d.get("status"), TourDateStatus.OPEN),
+                        cb.greaterThan(d.<Instant>get("minGuestsDeadline"), now))));
         dateWhere.add(cb.greaterThan(d.<LocalDate>get("startDate"), today));
         int places = r.guests() != null ? r.guests() : 1;
-        dateWhere.add(cb.ge(cb.diff(t.<Integer>get("maxGuests"), d.<Integer>get("bookedCount")), places));
+        dateWhere.add(cb.ge(cb.diff(d.<Integer>get("maxGuests"), d.<Integer>get("bookedCount")), places));
         if (r.dateFrom() != null) {
             dateWhere.add(cb.between(d.<LocalDate>get("startDate"), r.dateFrom(), r.dateTo()));
         }

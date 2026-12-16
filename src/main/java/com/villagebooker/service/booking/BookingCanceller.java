@@ -75,12 +75,8 @@ public class BookingCanceller {
     // The tour date is only a lazy proxy until here, so the locking query loads its current bookedCount. A caller
     // that already holds the lock gets the same (current) instance back.
     void releasePlaces(Booking booking) {
-        releasePlaces(booking, Instant.now(clock));
-    }
-
-    void releasePlaces(Booking booking, Instant at) {
         TourDate date = tourDateRepo.findByIdForUpdate(booking.getTourDate().getId()).orElseThrow();
-        TourDateSeats.release(date, booking.getGuestCount(), at);
+        TourDateSeats.release(date, booking.getGuestCount());
     }
 
     // a stay or tour that has begun is not cancelled through the app (that is for the admin to sort out)

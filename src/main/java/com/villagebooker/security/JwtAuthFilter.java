@@ -1,5 +1,6 @@
 package com.villagebooker.security;
 
+import com.villagebooker.repo.user.AuthState;
 import com.villagebooker.repo.user.UserRepo;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -20,8 +21,9 @@ import java.util.Optional;
 // Reads "Authorization: Bearer <token>" and, if the token is valid, marks the request as authenticated.
 // An invalid or missing token is not an error here: the request continues unauthenticated and
 // protected endpoints answer 401 (SecurityProblemHandler).
-// One query by id per request with a token: a blocked user is stopped at once (403 USER_BLOCKED, also on public
-// routes), not when the token expires; a deleted user counts as unauthenticated. The role still comes from the token.
+// One query by id per request with a token (UserRepo.findAuthStateById), so these count at once, not when the token
+// expires: a blocked user gets 403 USER_BLOCKED (also on public routes); a deleted user, or a token issued before the
+// last password change or reset (User.tokenVersion), counts as unauthenticated; the role comes from the database.
 // Not a @Component on purpose: it is added only to the security filter chain (SecurityConfig).
 @RequiredArgsConstructor
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -40,15 +42,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
         if (header != null && header.startsWith(BEARER_PREFIX)
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
-            Optional<AuthUser> user = jwtService.parse(header.substring(BEARER_PREFIX.length()));
-            if (user.isPresent()) {
-                Optional<Boolean> blocked = userRepo.findBlockedById(user.get().id());
-                if (blocked.orElse(false)) {
+            Optional<JwtService.ParsedToken> token = jwtService.parse(header.substring(BEARER_PREFIX.length()));
+            Optional<AuthState> state = token.flatMap(t -> userRepo.findAuthStateById(t.userId()));
+            if (state.isPresent()) {
+                if (state.get().blockedAt() != null) {
                     problemHandler.userBlocked(request, response);
                     return;
                 }
-                if (blocked.isPresent()) {
-                    authenticate(request, user.get());
+                if (token.get().tokenVersion() == state.get().tokenVersion()) {
+                    authenticate(request, new AuthUser(token.get().userId(), token.get().email(), state.get().role()));
                 }
             }
         }

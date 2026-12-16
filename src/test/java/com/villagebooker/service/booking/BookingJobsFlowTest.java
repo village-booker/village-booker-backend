@@ -138,25 +138,26 @@ class BookingJobsFlowTest {
         Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
         Long first = idOf(bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated()));
         bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated());
-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
+        // enough guests, but the minimum is decided only at the deadline
+        assertDate(dateId, 2, TourDateStatus.OPEN);
 
         expiresAt(first, Instant.now().minusSeconds(1));
         jobs.expire(first);
 
-        // below the minimum (2) before the deadline: open again
         assertDate(dateId, 1, TourDateStatus.OPEN);
     }
 
     // A request is cut to the deadline, so at the deadline it expires and the date is counted without it:
-    // only the approved booking is left, below the minimum, and the date is cancelled.
+    // only the approved booking is left, below the minimum, and the date is cancelled. The scheduler's expiry step
+    // has not run here: settleMinimum expires the request itself.
     @Test
-    void requestExpiringAtTheDeadlineDoesNotSaveTheDate() throws Exception {
+    void requestStillWaitingAtTheDeadlineDoesNotSaveTheDate() throws Exception {
         Long tourId = approved(support.createTour(owner));
         Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
         Long approvedBooking = idOf(bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated()));
         bookings.approve(owner, approvedBooking).andExpect(status().isOk());
         Long request = idOf(bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated()));
-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
+        assertDate(dateId, 2, TourDateStatus.OPEN);
 
         Instant deadline = Instant.now().minusSeconds(10).truncatedTo(ChronoUnit.MICROS);
         TourDate date = tourDateRepo.findById(dateId).orElseThrow();
@@ -164,14 +165,32 @@ class BookingJobsFlowTest {
         tourDateRepo.saveAndFlush(date);
         expiresAt(request, deadline);
 
-        jobs.expire(request);
-        assertDate(dateId, 1, TourDateStatus.OPEN);
-        assertThat(jobs.datesPastMinimumDeadline()).contains(dateId);
-        jobs.cancelBelowMinimum(dateId);
+        assertThat(jobs.datesToSettle()).contains(dateId);
+        jobs.settleMinimum(dateId);
 
         assertDate(dateId, 0, TourDateStatus.CANCELLED);
         assertThat(statusOf(approvedBooking)).isEqualTo(BookingStatus.CANCELLED_MIN_NOT_REACHED);
         assertThat(statusOf(request)).isEqualTo(BookingStatus.EXPIRED);
+    }
+
+    @Test
+    void dateWithEnoughApprovedGuestsIsConfirmedAtTheDeadline() throws Exception {
+        Long tourId = approved(support.createTour(owner));
+        Long dateId = bookings.createDate(owner, tourId, today.plusDays(10));
+        Long booking = idOf(bookings.bookTour(guest, dateId, 2).andExpect(status().isCreated()));
+        bookings.approve(owner, booking).andExpect(status().isOk());
+        assertDate(dateId, 2, TourDateStatus.OPEN);
+
+        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
+        tourDateRepo.saveAndFlush(date);
+        jobs.settleMinimum(dateId);
+
+        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
+        assertThat(tourDateRepo.findById(dateId).orElseThrow().getConfirmedAt()).isNotNull();
+        assertThat(statusOf(booking)).isEqualTo(BookingStatus.CONFIRMED);
+        // settled once: not picked up again
+        assertThat(jobs.datesToSettle()).doesNotContain(dateId);
     }
 
     // deadline 0 days before = the start of the first day, so the scheduler cancels on the day the tour starts
@@ -193,7 +212,7 @@ class BookingJobsFlowTest {
         booking.setStartDate(today);
         bookingRepo.saveAndFlush(booking);
 
-        jobs.cancelBelowMinimum(dateId);
+        jobs.settleMinimum(dateId);
 
         assertDate(dateId, 0, TourDateStatus.CANCELLED);
         booking = bookingRepo.findById(paid).orElseThrow();
@@ -206,22 +225,15 @@ class BookingJobsFlowTest {
     }
 
     @Test
-    void dateIsNotCancelledBeforeTheDeadlineOrWhenConfirmed() throws Exception {
+    void dateIsNotSettledBeforeTheDeadline() throws Exception {
         Long tourId = approved(support.createTour(owner));
         Long open = bookings.createDate(owner, tourId, today.plusDays(10));
         bookings.bookTour(guest, open, 1).andExpect(status().isCreated());
-        Long confirmed = bookings.createDate(owner, tourId, today.plusDays(20));
-        bookings.bookTour(guest, confirmed, 2).andExpect(status().isCreated());
-        TourDate date = tourDateRepo.findById(confirmed).orElseThrow();
-        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
-        tourDateRepo.saveAndFlush(date);
 
-        assertThat(jobs.datesPastMinimumDeadline()).doesNotContain(open, confirmed);
-        jobs.cancelBelowMinimum(open);
-        jobs.cancelBelowMinimum(confirmed);
+        assertThat(jobs.datesToSettle()).doesNotContain(open);
+        jobs.settleMinimum(open);
 
         assertDate(open, 1, TourDateStatus.OPEN);
-        assertDate(confirmed, 2, TourDateStatus.CONFIRMED);
     }
 
     @Test
@@ -258,21 +270,24 @@ class BookingJobsFlowTest {
     void tourDateThatTookPlaceIsCompleted() throws Exception {
         Long tourId = approved(support.createTour(owner));
         Long held = bookings.createDate(owner, tourId, today.plusDays(10));
-        bookings.bookTour(guest, held, 2).andExpect(status().isCreated());
+        Long booking = idOf(bookings.bookTour(guest, held, 2).andExpect(status().isCreated()));
+        bookings.approve(owner, booking).andExpect(status().isOk());
         Long empty = bookings.createDate(owner, tourId, today.plusDays(20));
         for (Long dateId : new Long[]{held, empty}) {
             TourDate date = tourDateRepo.findById(dateId).orElseThrow();
             date.setStartDate(today.minusDays(2));
             date.setEndDate(today.minusDays(1));
+            date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
             tourDateRepo.saveAndFlush(date);
         }
+        jobs.settleMinimum(held);
 
         assertThat(jobs.datesToComplete()).contains(held).doesNotContain(empty);
         jobs.completeDate(held);
         jobs.completeDate(empty);
 
         assertDate(held, 2, TourDateStatus.COMPLETED);
-        // an OPEN date is cancelled at its deadline, never completed
+        // an OPEN date is cancelled at its deadline (not settled here), never completed
         assertDate(empty, 0, TourDateStatus.OPEN);
     }
 

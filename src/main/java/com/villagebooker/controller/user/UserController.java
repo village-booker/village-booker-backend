@@ -73,11 +73,11 @@ public class UserController {
         return userService.updateProfile(authUser.id(), request);
     }
 
+    // earlier tokens stop working (other devices are logged out); the frontend keeps the new one from the answer
     @PutMapping("/me/password")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void changePassword(@AuthenticationPrincipal AuthUser authUser,
-                               @Valid @RequestBody ChangePasswordRequest request) {
-        userService.changePassword(authUser.id(), request);
+    public AuthResponse changePassword(@AuthenticationPrincipal AuthUser authUser,
+                                       @Valid @RequestBody ChangePasswordRequest request) {
+        return userService.changePassword(authUser.id(), request);
     }
 
     @PutMapping("/me/bank-account")

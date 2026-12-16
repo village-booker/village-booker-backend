@@ -1,5 +1,6 @@
 package com.villagebooker.controller.auth;
 
+import com.jayway.jsonpath.JsonPath;
 import com.villagebooker.model.EmailMessage;
 import com.villagebooker.model.PasswordResetToken;
 import com.villagebooker.model.User;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -24,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -53,16 +56,19 @@ class PasswordResetFlowTest {
 
     private String email;
     private Long userId;
+    private String loginToken;
 
     @BeforeEach
     void setUp() throws Exception {
         email = "test-" + UUID.randomUUID() + "@example.com";
-        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+        String registered = mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"email": "%s", "password": "old-password-1", "firstName": "Ana", "lastName": "Anić",
                                  "acceptTerms": true}
                                 """.formatted(email)))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        loginToken = JsonPath.read(registered, "$.accessToken");
         userId = userRepo.findByEmail(email).orElseThrow().getId();
         // the confirmation email from registration is not what these tests look at
         emailRepo.deleteAll(emails());
@@ -80,9 +86,14 @@ class PasswordResetFlowTest {
         assertThat(tokenRepo.findAll()).extracting(PasswordResetToken::getTokenHash)
                 .doesNotContain(token).anySatisfy(h -> assertThat(h).hasSize(64));
 
+        mvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + loginToken))
+                .andExpect(status().isOk());
         reset(token, "new-password-2").andExpect(status().isNoContent());
         login("new-password-2").andExpect(status().isOk());
         login("old-password-1").andExpect(status().isUnauthorized());
+        // whoever had the account before the reset is logged out at once
+        mvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + loginToken))
+                .andExpect(status().isUnauthorized());
 
         reset(token, "third-password-3")
                 .andExpect(status().isBadRequest())

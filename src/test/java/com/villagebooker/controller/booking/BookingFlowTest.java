@@ -30,6 +30,7 @@ import java.time.LocalDate;
 import static com.villagebooker.controller.booking.BookingTestSupport.BOOKINGS;
 import static com.villagebooker.controller.listing.ListingTestSupport.OWNER;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -140,9 +141,11 @@ class BookingFlowTest {
         bookings.bookTour(guest, dateId, 1)
                 .andExpect(jsonPath("$.expiresAt").value(AppTime.startOfDay(start.minusDays(2)).toString()));
 
-        // after the minimum deadline only the start of the tour limits it
+        // after the minimum deadline (the date confirmed by the scheduler) only the start of the tour limits it
         TourDate date = tourDateRepo.findById(dateId).orElseThrow();
         date.setMinGuestsDeadline(Instant.now().minusSeconds(60));
+        date.setStatus(TourDateStatus.CONFIRMED);
+        date.setConfirmedAt(Instant.now().minusSeconds(30));
         tourDateRepo.saveAndFlush(date);
         Instant before = Instant.now();
         String body = bookings.bookTour(support.userToken(), dateId, 1)
@@ -215,8 +218,12 @@ class BookingFlowTest {
         // the host needs time to answer: arrival tomorrow at the earliest
         bookings.bookAccommodation(guest, listingId, today, today.plusDays(1), 2)
                 .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"));
-        bookings.bookAccommodation(guest, listingId, today.plusDays(365), today.plusDays(367), 2)
-                .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"));
+        // the last night at most 3 months ahead (app.booking.max-months-ahead)
+        bookings.bookAccommodation(guest, listingId, today.plusMonths(3), today.plusMonths(3).plusDays(2), 2)
+                .andExpect(jsonPath("$.code").value("BOOKING_DATES_INVALID"))
+                .andExpect(jsonPath("$.params.maxMonths").value(3));
+        bookings.bookAccommodation(guest, listingId, today.plusMonths(3).minusDays(1), today.plusMonths(3).plusDays(1), 2)
+                .andExpect(status().isCreated());
         mvc.perform(post(BOOKINGS + "/accommodations")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + guest)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -226,6 +233,42 @@ class BookingFlowTest {
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.errors.guestCount.code").value("NotNull"));
         bookings.bookAccommodation(guest, listingId, today.plusDays(1), today.plusDays(2), 2)
+                .andExpect(status().isCreated());
+    }
+
+    // the minimum is being decided: a new request would count in it, so the date takes none until the scheduler ran
+    @Test
+    void openDatePastItsDeadlineTakesNoBookings() throws Exception {
+        Long tourId = approved(support.createTour(owner));
+        Long dateId = bookings.createDate(owner, tourId, today().plusDays(20));
+        TourDate date = tourDateRepo.findById(dateId).orElseThrow();
+        date.setMinGuestsDeadline(Instant.now().minusSeconds(1));
+        tourDateRepo.saveAndFlush(date);
+
+        bookings.bookTour(guest, dateId, 1)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TOUR_DATE_NOT_BOOKABLE"));
+    }
+
+    // every request holds the nights for up to a day: at most 5 waiting for hosts at once (app.booking.max-pending-requests)
+    @Test
+    void aGuestHasAtMostFiveRequestsWaitingAtOnce() throws Exception {
+        Long listingId = approved(support.createAccommodation(owner));
+        LocalDate arrival = today().plusDays(10);
+        Long first = null;
+        for (int i = 0; i < 5; i++) {
+            Long id = bookings.book(guest, listingId, arrival.plusDays(2L * i), arrival.plusDays(2L * i + 1), 2);
+            first = first == null ? id : first;
+        }
+
+        bookings.bookAccommodation(guest, listingId, arrival.plusDays(20), arrival.plusDays(21), 2)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("TOO_MANY_PENDING_BOOKINGS"))
+                .andExpect(jsonPath("$.params.max").value(5));
+
+        // once the host answers one, there is room again
+        bookings.approve(owner, first).andExpect(status().isOk());
+        bookings.bookAccommodation(guest, listingId, arrival.plusDays(20), arrival.plusDays(21), 2)
                 .andExpect(status().isCreated());
     }
 
@@ -240,11 +283,14 @@ class BookingFlowTest {
                 .andExpect(jsonPath("$.tourDateId").value(dateId))
                 .andExpect(jsonPath("$.endDate").value(today().plusDays(21).toString()))
                 .andExpect(jsonPath("$.departureDate").doesNotExist())
+                .andExpect(jsonPath("$.startTime").value(startsWith("09:00")))
+                .andExpect(jsonPath("$.endTime").doesNotExist())
                 .andExpect(jsonPath("$.totalPrice").value(3500));
         assertDate(dateId, 1, TourDateStatus.OPEN);
 
+        // the minimum (2) is reached, but the date is confirmed only at its deadline (scheduler)
         bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated());
-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
+        assertDate(dateId, 2, TourDateStatus.OPEN);
 
         bookings.bookTour(support.userToken(), dateId, 11)
                 .andExpect(status().isConflict())

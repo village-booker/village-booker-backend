@@ -76,6 +76,9 @@ class TourDateFlowTest {
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.bookedCount").value(0))
                 .andExpect(jsonPath("$.freePlaces").value(12))
+                .andExpect(jsonPath("$.minGuests").value(2))
+                .andExpect(jsonPath("$.maxGuests").value(12))
+                .andExpect(jsonPath("$.confirmedAt").doesNotExist())
                 .andExpect(jsonPath("$.minGuestsDeadline").value(AppTime.startOfDay(start.minusDays(3)).toString()));
 
         mvc.perform(get(dates(tourId)).header(HttpHeaders.AUTHORIZATION, "Bearer " + owner))
@@ -115,6 +118,13 @@ class TourDateFlowTest {
         createDate(owner, tourId, today().plusDays(1), 2)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("TOUR_DATE_DEADLINE_PASSED"));
+
+        // at most 3 months ahead (app.booking.max-months-ahead)
+        createDate(owner, tourId, today().plusMonths(3).plusDays(1), 2)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TOUR_DATE_TOO_FAR_AHEAD"))
+                .andExpect(jsonPath("$.params.maxMonths").value(3));
+        createDate(owner, tourId, today().plusMonths(3), 2).andExpect(status().isCreated());
     }
 
     @Test
