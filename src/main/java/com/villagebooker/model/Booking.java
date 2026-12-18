@@ -9,12 +9,16 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Getter
@@ -28,7 +32,7 @@ import java.time.temporal.ChronoUnit;
         },
         check = {
                 @CheckConstraint(name = "chk_booking_dates", constraint = "start_date <= end_date"),
-                @CheckConstraint(name = "chk_booking_guest_count", constraint = "guest_count > 0"),
+                @CheckConstraint(name = "chk_booking_guest_count", constraint = "adults > 0 AND guest_count >= adults"),
                 @CheckConstraint(name = "chk_booking_total_price", constraint = "total_price >= 0"),
                 @CheckConstraint(name = "chk_booking_amount_due", constraint = "amount_due BETWEEN 0 AND total_price"),
                 @CheckConstraint(name = "chk_booking_refund_percentage", constraint = "refund_percentage BETWEEN 0 AND 100"),
@@ -68,8 +72,17 @@ public class Booking {
     @Column(name = "expires_at")
     private Instant expiresAt;
 
+    // everyone, babies too: adults + childAges.size()
     @Column(name = "guest_count", nullable = false)
     private Integer guestCount;
+
+    @Column(name = "adults", nullable = false)
+    private Integer adults;
+
+    // age of each child as the guest gave it; the price was computed from these (ListingPrices)
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "child_ages", nullable = false)
+    private List<Integer> childAges = new ArrayList<>();
 
     @Column(name = "note")
     private String note;

@@ -11,7 +11,6 @@ import com.villagebooker.model.Listing;
 import com.villagebooker.model.Tour;
 
 import java.math.BigDecimal;
-import java.util.Map;
 
 // Business rules and request -> entity copying shared by creating, editing and change requests of listings.
 // Single-field limits are Bean Validation on the request; these rules span several fields.
@@ -22,10 +21,11 @@ final class ListingRequests {
 
     static void check(AccommodationRequest request) {
         checkCommon(request);
-        if (request.baseGuests() < request.minGuests() || request.baseGuests() > request.maxGuests()) {
-            throw new BadRequestException(ErrorCode.BASE_GUESTS_OUT_OF_RANGE,
-                    "baseGuests must be between minGuests and maxGuests.",
-                    Map.of("minGuests", request.minGuests(), "maxGuests", request.maxGuests()));
+        int comparison = request.priceForMaxGuests().compareTo(request.priceForMinGuests());
+        if (comparison < 0 || (comparison != 0 && request.minGuests().equals(request.maxGuests()))) {
+            throw new BadRequestException(ErrorCode.GUEST_PRICES_INVALID,
+                    "priceForMaxGuests must not be lower than priceForMinGuests, and both are the same when "
+                            + "minGuests equals maxGuests.");
         }
     }
 
@@ -43,9 +43,8 @@ final class ListingRequests {
 
     static void copy(AccommodationRequest request, Accommodation accommodation) {
         copyCommon(request, accommodation);
-        accommodation.setBasePricePerNight(request.basePricePerNight());
-        accommodation.setBaseGuests(request.baseGuests());
-        accommodation.setExtraGuestPrice(request.extraGuestPrice());
+        accommodation.setPriceForMinGuests(request.priceForMinGuests());
+        accommodation.setPriceForMaxGuests(request.priceForMaxGuests());
         accommodation.setDoubleBedCount(request.doubleBedCount());
         accommodation.setSingleBedCount(request.singleBedCount());
         accommodation.setRoomCount(request.roomCount());
@@ -57,6 +56,7 @@ final class ListingRequests {
         tour.setDurationHours(request.durationHours());
         tour.setDifficulty(request.difficulty());
         tour.setPricePerPerson(request.pricePerPerson());
+        tour.setChildrenAllowed(request.childrenAllowed() == null || request.childrenAllowed());
     }
 
     private static void checkCommon(ListingRequest request) {

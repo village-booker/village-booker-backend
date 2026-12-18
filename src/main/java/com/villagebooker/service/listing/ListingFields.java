@@ -46,11 +46,10 @@ final class ListingFields {
             common("freeCancellationDays", Listing::getFreeCancellationDays, (l, v) -> l.setFreeCancellationDays(toInt(v))),
             common("refundPercentage", Listing::getRefundPercentage, (l, v) -> l.setRefundPercentage(toDecimal(v))),
 
-            accommodation("basePricePerNight", Accommodation::getBasePricePerNight,
-                    (a, v) -> a.setBasePricePerNight(toDecimal(v))),
-            accommodation("baseGuests", Accommodation::getBaseGuests, (a, v) -> a.setBaseGuests(toInt(v))),
-            accommodation("extraGuestPrice", Accommodation::getExtraGuestPrice,
-                    (a, v) -> a.setExtraGuestPrice(toDecimal(v))),
+            accommodation("priceForMinGuests", Accommodation::getPriceForMinGuests,
+                    (a, v) -> a.setPriceForMinGuests(toDecimal(v))),
+            accommodation("priceForMaxGuests", Accommodation::getPriceForMaxGuests,
+                    (a, v) -> a.setPriceForMaxGuests(toDecimal(v))),
             accommodation("doubleBedCount", Accommodation::getDoubleBedCount, (a, v) -> a.setDoubleBedCount(toInt(v))),
             accommodation("singleBedCount", Accommodation::getSingleBedCount, (a, v) -> a.setSingleBedCount(toInt(v))),
             accommodation("roomCount", Accommodation::getRoomCount, (a, v) -> a.setRoomCount(toInt(v))),
@@ -58,7 +57,8 @@ final class ListingFields {
             tour("durationDays", Tour::getDurationDays, (t, v) -> t.setDurationDays(toInt(v))),
             tour("durationHours", Tour::getDurationHours, (t, v) -> t.setDurationHours(toInt(v))),
             tour("difficulty", Tour::getDifficulty, (t, v) -> t.setDifficulty(v == null ? null : TourDifficulty.valueOf(v))),
-            tour("pricePerPerson", Tour::getPricePerPerson, (t, v) -> t.setPricePerPerson(toDecimal(v)))
+            tour("pricePerPerson", Tour::getPricePerPerson, (t, v) -> t.setPricePerPerson(toDecimal(v))),
+            tour("childrenAllowed", Tour::isChildrenAllowed, (t, v) -> t.setChildrenAllowed(Boolean.parseBoolean(v)))
     );
 
     private ListingFields() {

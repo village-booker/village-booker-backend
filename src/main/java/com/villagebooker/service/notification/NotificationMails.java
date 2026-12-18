@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 // Which emails an event sends and to whom (spec 14), from the state at the end of the publishing transaction.
 @Component
@@ -132,7 +133,7 @@ public class NotificationMails {
         Map<String, String> params = new HashMap<>();
         params.put("listing", listing.getName());
         params.put("dates", dates(b, sr));
-        params.put("guests", String.valueOf(b.getGuestCount()));
+        params.put("guests", guests(b, sr));
         params.put("total", money(b.getTotalPrice(), sr));
         params.put("due", b.getAmountDue().signum() > 0 ? money(b.getAmountDue(), sr) : null);
         params.put("deposit", b.getDepositAmount() == null ? null : money(b.getDepositAmount(), sr));
@@ -148,6 +149,17 @@ public class NotificationMails {
             params.put("refund", refund.signum() > 0 ? money(refund, sr) : null);
         }
         return params;
+    }
+
+    // "4 (odraslih: 2, deca: 8, 2 god.)"; only the number when there are no children
+    private static String guests(Booking b, boolean sr) {
+        if (b.getChildAges().isEmpty()) {
+            return String.valueOf(b.getGuestCount());
+        }
+        String ages = b.getChildAges().stream().map(String::valueOf).collect(Collectors.joining(", "));
+        return b.getGuestCount() + (sr
+                ? " (odraslih: " + b.getAdults() + ", deca: " + ages + " god.)"
+                : " (adults: " + b.getAdults() + ", children aged " + ages + ")");
     }
 
     private static String dates(Booking b, boolean sr) {

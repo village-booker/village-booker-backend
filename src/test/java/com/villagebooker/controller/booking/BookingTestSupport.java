@@ -8,6 +8,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import java.time.LocalDate;
+import java.util.Arrays;
 
 import static com.villagebooker.controller.listing.ListingTestSupport.OWNER;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -42,19 +43,20 @@ public record BookingTestSupport(MockMvc mvc) {
     }
 
     public ResultActions bookAccommodation(String token, Long listingId, LocalDate arrival, LocalDate departure,
-                                           int guests) throws Exception {
+                                           int adults, Integer... childAges) throws Exception {
         return mvc.perform(post(BOOKINGS + "/accommodations")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"listingId\": %d, \"arrival\": \"%s\", \"departure\": \"%s\", \"guestCount\": %d}"
-                        .formatted(listingId, arrival, departure, guests)));
+                .content("{\"listingId\": %d, \"arrival\": \"%s\", \"departure\": \"%s\", \"adults\": %d, \"childAges\": %s}"
+                        .formatted(listingId, arrival, departure, adults, Arrays.toString(childAges))));
     }
 
-    public ResultActions bookTour(String token, Long dateId, int guests) throws Exception {
+    public ResultActions bookTour(String token, Long dateId, int adults, Integer... childAges) throws Exception {
         return mvc.perform(post(BOOKINGS + "/tours")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"tourDateId\": %d, \"guestCount\": %d}".formatted(dateId, guests)));
+                .content("{\"tourDateId\": %d, \"adults\": %d, \"childAges\": %s}"
+                        .formatted(dateId, adults, Arrays.toString(childAges))));
     }
 
     // created booking -> its id

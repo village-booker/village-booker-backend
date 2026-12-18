@@ -172,7 +172,7 @@ class ProfileFlowTest {
                 .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
         me(user).andExpect(jsonPath("$.bankAccount").value(nullValue()));
 
-        // the role is read from the database, not from the token
+        // the role is read from the database, not from the token: an OWNER token of a USER is stopped the same way
         User guest = userRepo.findById(userId(user)).orElseThrow();
         guest.setRole(Role.OWNER);
         String forged = jwtService.issue(guest).token();
@@ -180,7 +180,7 @@ class ProfileFlowTest {
         userRepo.saveAndFlush(guest);
         updateBankAccount(forged, ACCOUNT, PASSWORD)
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("NOT_A_HOST"));
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
     }
 
     @Test

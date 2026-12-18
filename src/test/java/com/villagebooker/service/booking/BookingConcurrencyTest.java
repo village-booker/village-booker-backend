@@ -134,7 +134,7 @@ class BookingConcurrencyTest {
     void twoGuestsBookTheSameNightsAndOnlyOneWins() throws Exception {
         Long listingId = approved(support.createAccommodation(owner));
         LocalDate d = AppTime.today(clock).plusDays(10);
-        AccommodationBookingRequest request = new AccommodationBookingRequest(listingId, d, d.plusDays(2), 2, null);
+        AccommodationBookingRequest request = new AccommodationBookingRequest(listingId, d, d.plusDays(2), 2, null, null);
         Long first = guest();
         Long second = guest();
 
@@ -154,7 +154,7 @@ class BookingConcurrencyTest {
 
         List<Boolean> results = race(
                 () -> bookingService.createAccommodation(guestId,
-                        new AccommodationBookingRequest(listingId, d, d.plusDays(1), 2, null)),
+                        new AccommodationBookingRequest(listingId, d, d.plusDays(1), 2, null, null)),
                 () -> unavailablePeriodService.create(ownerId, listingId, new UnavailablePeriodRequest(d, d, null)));
 
         assertThat(results).containsExactlyInAnyOrder(true, false);
@@ -167,7 +167,7 @@ class BookingConcurrencyTest {
         List<Callable<Object>> bookings = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             Long guestId = guest();
-            bookings.add(() -> bookingService.createTour(guestId, new TourBookingRequest(dateId, 5, null)));
+            bookings.add(() -> bookingService.createTour(guestId, new TourBookingRequest(dateId, 5, null, null)));
         }
 
         // 12 places: two groups of 5 fit, the third does not
@@ -182,8 +182,8 @@ class BookingConcurrencyTest {
         Long ownerId = listingRepo.findById(tourId).orElseThrow().getOwner().getId();
         Long dateId = createDate(tourId, AppTime.today(clock).plusDays(20));
         Long guestId = guest();
-        Long bookingId = bookingService.createTour(guestId, new TourBookingRequest(dateId, 3, null)).id();
-        bookingService.createTour(guest(), new TourBookingRequest(dateId, 2, null));
+        Long bookingId = bookingService.createTour(guestId, new TourBookingRequest(dateId, 3, null, null)).id();
+        bookingService.createTour(guest(), new TourBookingRequest(dateId, 2, null, null));
 
         List<Boolean> results = race(
                 () -> bookingService.cancel(guestId, bookingId, null),
@@ -207,7 +207,7 @@ class BookingConcurrencyTest {
 
         List<Boolean> results = race(
                 () -> bookingService.createAccommodation(guestId,
-                        new AccommodationBookingRequest(listingId, d, d.plusDays(1), 2, null)),
+                        new AccommodationBookingRequest(listingId, d, d.plusDays(1), 2, null, null)),
                 () -> {
                     listingLifecycleService.delete(ownerId, listingId);
                     return null;
@@ -272,7 +272,7 @@ class BookingConcurrencyTest {
     private Long completedBooking(Long guestId, Long listingId, int daysAhead) {
         LocalDate arrival = AppTime.today(clock).plusDays(daysAhead);
         Long bookingId = bookingService.createAccommodation(guestId,
-                new AccommodationBookingRequest(listingId, arrival, arrival.plusDays(2), 2, null)).id();
+                new AccommodationBookingRequest(listingId, arrival, arrival.plusDays(2), 2, null, null)).id();
         LocalDate yesterday = AppTime.today(clock).minusDays(1);
         jdbc.update("update booking set status = 'COMPLETED', expires_at = null, start_date = ?, end_date = ? where id = ?",
                 yesterday.minusDays(1), yesterday, bookingId);

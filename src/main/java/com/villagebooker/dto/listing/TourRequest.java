@@ -14,7 +14,8 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 
-// create and update of a tour; minGuests / maxGuests of a tour apply to a whole tour date (all groups together, spec 5.1)
+// create and update of a tour; minGuests / maxGuests of a tour apply to a whole tour date (all groups together, spec 5.1);
+// pricePerPerson is for an adult, children pay by age (ListingPrices)
 public record TourRequest(
         @NotBlank @Size(max = 150) String name,
         @Size(max = 4000) String description,
@@ -34,6 +35,8 @@ public record TourRequest(
         @NotNull @Min(1) @Max(60) Integer durationDays,
         @Min(1) @Max(24) Integer durationHours,
         @NotNull TourDifficulty difficulty,
-        @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal pricePerPerson
+        @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal pricePerPerson,
+        // left out = children allowed
+        Boolean childrenAllowed
 ) implements ListingRequest {
 }

@@ -85,7 +85,7 @@ Pri kreiranju rezervacije servis kopira sa `Usluga` u `Rezervacija`:
 
 | `Usluga` | `Rezervacija` | Napomena |
 |---|---|---|
-| cena (`baznaCenaNoci`... / `cenaPoOsobi`) | `ukupnaCena`, `preostaloZaPlatiti` | izracunato |
+| cena (`cenaZaMinOsoba` / `cenaZaMaksOsoba` / `cenaPoOsobi`) | `ukupnaCena`, `preostaloZaPlatiti` | izracunato |
 | `politikaOtkazivanja` | `politikaOtkazivanja` | `NOT NULL` |
 | `rokBesplatnogOtkazivanja` (broj dana) | `besplatnoOtkazivanjeDo` (`Instant`) | izracunato, vidi ispod |
 | `procenatPovrata` | `procenatPovrata` | nullable |
@@ -114,19 +114,29 @@ Sta se **ne** cuva na rezervaciji (izvodi se):
 |---|---|
 | `minBrOsoba` (`minGuests`) | najmanje gostiju u jednoj rezervaciji (obicno 1) |
 | `maksBrOsoba` (`maxGuests`) | kapacitet, najvise gostiju u jednoj rezervaciji |
-| `bazanBrOsoba` (`baseGuests`) | koliko gostiju je ukljuceno u `baznaCenaNoci` |
+| `cenaZaMinOsoba` (`priceForMinGuests`) | cena jedne noci za celu grupu od `minBrOsoba` |
+| `cenaZaMaksOsoba` (`priceForMaxGuests`) | cena jedne noci za celu grupu od `maksBrOsoba` |
+
+Gost bira broj odraslih i godine svakog deteta (0..12, izmena decembar 2026). Grupa se meri u **jedinicama cene**:
+odrasli = 1, dete 4..12 godina = 0,67, dete 0..3 godine = 0 (granice i procenat: `app.pricing.*`, isti za ceo sajt).
 
 ```
-cena za noc = baznaCenaNoci + max(0, brOsoba - bazanBrOsoba) * dodatnaCenaOsoba
+jedinice    = odrasli + 0,67 * deca(4..12)
+cena za noc = cenaZaMinOsoba                                   ako jedinice <= minBrOsoba (ili min = maks)
+            = cenaZaMaksOsoba                                  ako jedinice >= maksBrOsoba
+            = cenaZaMinOsoba + (cenaZaMaksOsoba - cenaZaMinOsoba)
+                * (jedinice - minBrOsoba) / (maksBrOsoba - minBrOsoba)   inace (zaokruzeno na 2 decimale)
 ukupnaCena  = cena za noc * broj noci
 ```
 
-- Ispod `bazanBrOsoba` cena se ne spusta (vlasnik ima iste troskove). Ko zeli jeftinije za manje gostiju, postavi manji `bazanBrOsoba`.
+- Primer: 2 osobe = 6.000, 6 osoba = 10.000 -> 4 odrasla = 8.000; 2 odrasla + 2 deteta (4..12) = 3,34 jedinice = 7.340.
+- Ispod `minBrOsoba` cena se ne spusta, ni sa decom (vlasnik ima iste troskove).
+- `brOsoba` = odrasli + sva deca (i bebe, zauzimaju krevet); bar jedan odrasli.
 - Servis proverava (nije moguce kao DB `CHECK`, polja su u dve tabele):
-  - pri kreiranju / izmeni smestaja: `minBrOsoba <= bazanBrOsoba <= maksBrOsoba`
-  - pri rezervaciji: `minBrOsoba <= brOsoba <= maksBrOsoba`
+  - pri kreiranju / izmeni smestaja: `cenaZaMaksOsoba >= cenaZaMinOsoba`, a jednake kad je `minBrOsoba = maksBrOsoba`
+  - pri rezervaciji: `minBrOsoba <= brOsoba <= maksBrOsoba`, godine deteta 0..12
 
-**Tura:** `minBrOsoba` / `maksBrOsoba` vaze za **ceo termin** (zbir svih grupa, vidi 5.1). `ukupnaCena = cenaPoOsobi * brOsoba`.
+**Tura:** `minBrOsoba` / `maksBrOsoba` vaze za **ceo termin** (zbir svih grupa, vidi 5.1). `ukupnaCena = cenaPoOsobi * jedinice` (cena po osobi je za odraslog). Svako dete, i beba, zauzima mesto na terminu. Vlasnik moze da zabrani decu (`decaDozvoljena = false`, npr. tezak rafting).
 
 ## 1.2 Konvencije modela
 
@@ -266,8 +276,8 @@ Datum je zauzet ako se preklapa sa aktivnom rezervacijom **ili** sa `NedostupanP
 
 ### 5.1 Ture i termini (vise grupa na jednoj turi)
 
-- Gost se prijavljuje na `TerminTure`, ne bira datume. Request sadrzi `terminId` + `brOsoba`.
-- Servis popunjava: `termin`, `usluga = termin.tura`, `rezervacijaOd/Do` iz termina, `ukupnaCena = cenaPoOsobi * brOsoba`.
+- Gost se prijavljuje na `TerminTure`, ne bira datume. Request sadrzi `terminId`, broj odraslih i godine dece (`brOsoba` = svi zajedno).
+- Servis popunjava: `termin`, `usluga = termin.tura`, `rezervacijaOd/Do` iz termina, `ukupnaCena = cenaPoOsobi * jedinice` (1.3).
 - Invarijanta: `termin != null` => `termin.tura.id == usluga.id`.
 - Datumi termina su zatvoreni: `datumDo = datumOd + tura.brojDana - 1`. Tura 12.10-13.10 (2 dana) se cuva kao `[12.10, 13.10]`; jednodnevna tura 12.10 kao `[12.10, 12.10]`.
 - `minBrOsoba` / `maksBrOsoba` kod ture vaze za **ceo termin**, ne za jednu grupu.

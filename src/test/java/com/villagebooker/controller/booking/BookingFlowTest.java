@@ -91,8 +91,11 @@ class BookingFlowTest {
                 .andExpect(jsonPath("$.startDate").value(arrival.toString()))
                 .andExpect(jsonPath("$.endDate").value(arrival.plusDays(1).toString()))
                 .andExpect(jsonPath("$.departureDate").value(arrival.plusDays(2).toString()))
-                // (5000 + 1 extra guest * 1000) * 2 nights
+                // 3 adults on 1..4 guests priced 4000..7000: 6000 per night, 2 nights
                 .andExpect(jsonPath("$.totalPrice").value(12000))
+                .andExpect(jsonPath("$.guestCount").value(3))
+                .andExpect(jsonPath("$.adults").value(3))
+                .andExpect(jsonPath("$.childAges.length()").value(0))
                 .andExpect(jsonPath("$.amountDue").value(12000))
                 .andExpect(jsonPath("$.cancellationPolicy").value("NON_REFUNDABLE"))
                 .andExpect(jsonPath("$.freeCancellationUntil").doesNotExist())
@@ -231,7 +234,7 @@ class BookingFlowTest {
                                 .formatted(listingId, today.plusDays(5), today.plusDays(6))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.errors.guestCount.code").value("NotNull"));
+                .andExpect(jsonPath("$.errors.adults.code").value("NotNull"));
         bookings.bookAccommodation(guest, listingId, today.plusDays(1), today.plusDays(2), 2)
                 .andExpect(status().isCreated());
     }
@@ -270,6 +273,57 @@ class BookingFlowTest {
         bookings.approve(owner, first).andExpect(status().isOk());
         bookings.bookAccommodation(guest, listingId, arrival.plusDays(20), arrival.plusDays(21), 2)
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    void childrenPayByAgeAndTakeAPlace() throws Exception {
+        Long listingId = approved(support.createAccommodation(owner));
+        LocalDate arrival = today().plusDays(10);
+
+        // 2 adults + a child of 8 (0.67) + a baby (0) = 2.67 on 1..4 guests priced 4000..7000:
+        // 4000 + 3000 * 1.67 / 3 = 5670 per night, 2 nights
+        bookings.bookAccommodation(guest, listingId, arrival, arrival.plusDays(2), 2, 8, 2)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.totalPrice").value(11340))
+                .andExpect(jsonPath("$.guestCount").value(4))
+                .andExpect(jsonPath("$.adults").value(2))
+                .andExpect(jsonPath("$.childAges[0]").value(8))
+                .andExpect(jsonPath("$.childAges[1]").value(2));
+
+        // a baby takes a bed too: 4 adults + a baby is 5 on a place for 4
+        bookings.bookAccommodation(guest, listingId, arrival.plusDays(5), arrival.plusDays(6), 4, 1)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("GUEST_COUNT_OUT_OF_RANGE"));
+        // 13 and older is an adult
+        bookings.bookAccommodation(guest, listingId, arrival.plusDays(5), arrival.plusDays(6), 1, 13)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CHILD_AGE_INVALID"))
+                .andExpect(jsonPath("$.params.maxAge").value(12));
+        // babies only: the price for minGuests, never below it
+        bookings.bookAccommodation(guest, listingId, arrival.plusDays(5), arrival.plusDays(6), 1, 0)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.totalPrice").value(4000));
+
+        Long tourId = approved(support.createTour(owner));
+        Long dateId = bookings.createDate(owner, tourId, today().plusDays(20));
+        // 3500 + 0.67 * 3500 for the child of 5, nothing for the baby
+        bookings.bookTour(guest, dateId, 1, 5, 3)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.totalPrice").value(5845))
+                .andExpect(jsonPath("$.guestCount").value(3));
+        assertDate(dateId, 3, TourDateStatus.OPEN);
+    }
+
+    @Test
+    void adultsOnlyTourTakesNoChildren() throws Exception {
+        Long tourId = approved(support.create(owner, "/tours",
+                ListingTestSupport.tourJson().replace("}", ", \"childrenAllowed\": false}")));
+        Long dateId = bookings.createDate(owner, tourId, today().plusDays(20));
+
+        bookings.bookTour(guest, dateId, 2, 10)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CHILDREN_NOT_ALLOWED"));
+        bookings.bookTour(guest, dateId, 2).andExpect(status().isCreated());
     }
 
     @Test

@@ -25,6 +25,7 @@ import com.villagebooker.repo.listing.UnavailablePeriodRepo;
 import com.villagebooker.repo.tour.TourDateRepo;
 import com.villagebooker.repo.user.UserRepo;
 import com.villagebooker.service.auth.EmailVerificationService;
+import com.villagebooker.service.listing.GuestGroup;
 import com.villagebooker.service.listing.ListingPrices;
 import com.villagebooker.service.listing.OwnerListingService;
 import com.villagebooker.service.listing.PublicListingService;
@@ -39,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Map;
 
 @Service
@@ -56,11 +58,14 @@ public class BookingService {
     private final Clock clock;
     private final ApplicationEventPublisher events;
     private final EmailVerificationService emailVerification;
+    private final ListingPrices prices;
 
     @Transactional
     public BookingResponse createAccommodation(Long guestId, AccommodationBookingRequest request) {
         emailVerification.requireVerified(guestId);
         checkPendingRequests(guestId);
+        GuestGroup group = new GuestGroup(request.adults(), request.childAges());
+        prices.checkChildAges(group);
         LocalDate start = request.arrival();
         LocalDate end = request.departure().minusDays(1);
         LocalDate today = AppTime.today(clock);
@@ -77,15 +82,15 @@ public class BookingService {
         if (!(listing instanceof Accommodation accommodation)) {
             throw OwnerListingService.typeMismatch(listing.getId());
         }
-        checkGuestCount(request.guestCount(), listing);
+        checkGuestCount(group.headcount(), listing);
         if (bookingRepo.existsOverlapping(listing.getId(), start, end, BookingStatus.ACTIVE)
                 || unavailablePeriodRepo.existsOverlapping(listing.getId(), start, end)) {
             throw new ConflictException(ErrorCode.DATES_NOT_AVAILABLE, "Some of these nights are not available.");
         }
 
-        Booking booking = newBooking(guestId, listing, request.guestCount(), request.note(), start, end);
-        BookingTerms.copy(listing, booking, ListingPrices.accommodationTotal(accommodation, request.guestCount(),
-                request.arrival(), request.departure()));
+        Booking booking = newBooking(guestId, listing, group, request.note(), start, end);
+        BookingTerms.copy(listing, booking,
+                prices.accommodationTotal(accommodation, group, request.arrival(), request.departure()));
         return BookingResponse.from(save(booking));
     }
 
@@ -93,11 +98,16 @@ public class BookingService {
     public BookingResponse createTour(Long guestId, TourBookingRequest request) {
         emailVerification.requireVerified(guestId);
         checkPendingRequests(guestId);
+        GuestGroup group = new GuestGroup(request.adults(), request.childAges());
+        prices.checkChildAges(group);
         Long tourId = tourDateRepo.findTourIdById(request.tourDateId())
                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
         // lock order Listing -> TourDate (spec 5): listing deletion locks the listing too
         Listing listing = lockBookableListing(tourId, guestId);
         Tour tour = (Tour) listing;
+        if (group.hasChildren() && !tour.isChildrenAllowed()) {
+            throw new BadRequestException(ErrorCode.CHILDREN_NOT_ALLOWED, "This tour is for adults only.");
+        }
         TourDate date = tourDateRepo.findByIdForUpdate(request.tourDateId())
                 .orElseThrow(() -> tourDateNotFound(request.tourDateId()));
         if (!date.takesBookings(AppTime.today(clock), Instant.now(clock))) {
@@ -106,17 +116,16 @@ public class BookingService {
                     Map.of("status", date.getStatus().name()));
         }
         int freePlaces = date.getFreePlaces();
-        if (request.guestCount() > freePlaces) {
+        if (group.headcount() > freePlaces) {
             throw new ConflictException(ErrorCode.TOUR_DATE_CAPACITY_EXCEEDED,
                     "Only " + freePlaces + " places are left on this tour date.",
                     Map.of("freePlaces", freePlaces));
         }
-        TourDateSeats.take(date, request.guestCount());
+        TourDateSeats.take(date, group.headcount());
 
-        Booking booking = newBooking(guestId, listing, request.guestCount(), request.note(),
-                date.getStartDate(), date.getEndDate());
+        Booking booking = newBooking(guestId, listing, group, request.note(), date.getStartDate(), date.getEndDate());
         booking.setTourDate(date);
-        BookingTerms.copy(listing, booking, ListingPrices.tourTotal(tour, request.guestCount()));
+        BookingTerms.copy(listing, booking, prices.tourTotal(tour, group));
         return BookingResponse.from(save(booking));
     }
 
@@ -147,7 +156,8 @@ public class BookingService {
         }
     }
 
-    // accommodation only: a tour's min / max count for the whole date (spec 1.3), checked as capacity
+    // accommodation only: a tour's min / max count for the whole date (spec 1.3), checked as capacity.
+    // Children of any age count: they take a bed like everyone else.
     private static void checkGuestCount(int guestCount, Listing listing) {
         if (guestCount < listing.getMinGuests() || guestCount > listing.getMaxGuests()) {
             throw new BadRequestException(ErrorCode.GUEST_COUNT_OUT_OF_RANGE,
@@ -157,12 +167,14 @@ public class BookingService {
         }
     }
 
-    private Booking newBooking(Long guestId, Listing listing, int guestCount, String note,
+    private Booking newBooking(Long guestId, Listing listing, GuestGroup group, String note,
                                LocalDate start, LocalDate end) {
         Booking booking = new Booking();
         booking.setGuest(userRepo.getReferenceById(guestId));
         booking.setListing(listing);
-        booking.setGuestCount(guestCount);
+        booking.setGuestCount(group.headcount());
+        booking.setAdults(group.adults());
+        booking.setChildAges(new ArrayList<>(group.childAges()));
         booking.setNote(note == null || note.isBlank() ? null : note.trim());
         booking.setStartDate(start);
         booking.setEndDate(end);

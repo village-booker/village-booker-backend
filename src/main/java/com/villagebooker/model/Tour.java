@@ -34,6 +34,11 @@ public class Tour extends Listing {
     @Column(name = "difficulty", nullable = false)
     private TourDifficulty difficulty;
 
+    // price for an adult; children pay by age (ListingPrices)
     @Column(name = "price_per_person", precision = 19, scale = 2, nullable = false)
     private BigDecimal pricePerPerson;
+
+    // false: adults only (e.g. a hard rafting route)
+    @Column(name = "children_allowed", nullable = false)
+    private boolean childrenAllowed = true;
 }

@@ -8,7 +8,7 @@ import com.villagebooker.model.Tour;
 
 import java.math.BigDecimal;
 
-// One row of a listing list. price = basePricePerNight (ACCOMMODATION, per night) or pricePerPerson (TOUR).
+// One row of a listing list. price = priceForMinGuests (ACCOMMODATION, per night, the lowest) or pricePerPerson (TOUR).
 public record ListingSummaryResponse(
         Long id,
         ListingType type,
@@ -29,7 +29,7 @@ public record ListingSummaryResponse(
         switch (listing) {
             case Accommodation a -> {
                 type = ListingType.ACCOMMODATION;
-                price = a.getBasePricePerNight();
+                price = a.getPriceForMinGuests();
             }
             case Tour t -> {
                 type = ListingType.TOUR;

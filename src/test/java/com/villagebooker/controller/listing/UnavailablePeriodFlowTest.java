@@ -182,6 +182,7 @@ class UnavailablePeriodFlowTest {
         booking.setEndDate(end);
         booking.setStatus(BookingStatus.CONFIRMED);
         booking.setGuestCount(2);
+        booking.setAdults(2);
         booking.setTotalPrice(new BigDecimal("10000"));
         booking.setAmountDue(BigDecimal.ZERO);
         booking.setCancellationPolicy(CancellationPolicy.NON_REFUNDABLE);

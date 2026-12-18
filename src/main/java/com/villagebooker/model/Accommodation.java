@@ -12,9 +12,8 @@ import java.math.BigDecimal;
 @Getter
 @Setter
 @Table(name = "accommodation", check = {
-        @CheckConstraint(name = "chk_accommodation_base_price", constraint = "base_price_per_night > 0"),
-        @CheckConstraint(name = "chk_accommodation_extra_guest_price", constraint = "extra_guest_price >= 0"),
-        @CheckConstraint(name = "chk_accommodation_base_guests", constraint = "base_guests >= 1"),
+        @CheckConstraint(name = "chk_accommodation_prices",
+                constraint = "price_for_min_guests > 0 AND price_for_max_guests >= price_for_min_guests"),
         @CheckConstraint(name = "chk_accommodation_beds", constraint = "double_bed_count >= 0 AND single_bed_count >= 0"),
         @CheckConstraint(name = "chk_accommodation_room_count", constraint = "room_count >= 1")
 })
@@ -24,14 +23,12 @@ import java.math.BigDecimal;
 @PrimaryKeyJoinColumn(name = "listing_id")
 public class Accommodation extends Listing {
 
-    @Column(name = "base_price_per_night", precision = 19, scale = 2, nullable = false)
-    private BigDecimal basePricePerNight;
+    // price of one night for the whole group, at minGuests and at maxGuests guests (ListingPrices)
+    @Column(name = "price_for_min_guests", precision = 19, scale = 2, nullable = false)
+    private BigDecimal priceForMinGuests;
 
-    @Column(name = "base_guests", nullable = false)
-    private Integer baseGuests;
-
-    @Column(name = "extra_guest_price", precision = 19, scale = 2, nullable = false)
-    private BigDecimal extraGuestPrice;
+    @Column(name = "price_for_max_guests", precision = 19, scale = 2, nullable = false)
+    private BigDecimal priceForMaxGuests;
 
     @Column(name = "double_bed_count", nullable = false)
     private Integer doubleBedCount;

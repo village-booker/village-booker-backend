@@ -13,6 +13,8 @@ import com.villagebooker.model.TourDate;
 import com.villagebooker.model.UnavailablePeriod;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
@@ -35,7 +37,10 @@ final class ListingSearchSpecs {
     private ListingSearchSpecs() {
     }
 
-    static <T extends Listing> Specification<T> search(ListingSearchRequest r, LocalDate today, Instant now) {
+    // group: who the guest searched for (null = nobody given, no capacity filter); units: ListingPrices.priceUnits of
+    // the group the prices are for
+    static <T extends Listing> Specification<T> search(ListingSearchRequest r, GuestGroup group, BigDecimal units,
+                                                       LocalDate today, Instant now) {
         return (root, query, cb) -> {
             List<Predicate> where = new ArrayList<>();
             where.add(cb.equal(root.get("status"), ListingStatus.APPROVED));
@@ -56,10 +61,10 @@ final class ListingSearchSpecs {
 
             List<Predicate> byType = new ArrayList<>();
             if (r.type() == null || r.type() == ListingType.ACCOMMODATION) {
-                byType.add(root.get("id").in(availableAccommodations(r, query, cb)));
+                byType.add(root.get("id").in(availableAccommodations(r, group, units, query, cb)));
             }
             if (r.type() == null || r.type() == ListingType.TOUR) {
-                byType.add(root.get("id").in(bookableTours(r, today, now, query, cb)));
+                byType.add(root.get("id").in(bookableTours(r, group, today, now, query, cb)));
             }
             where.add(cb.or(byType.toArray(Predicate[]::new)));
             return cb.and(where.toArray(Predicate[]::new));
@@ -78,6 +83,37 @@ final class ListingSearchSpecs {
         };
     }
 
+    // only with root = Accommodation (search by type)
+    static <T extends Listing> Specification<T> orderByNightPrice(BigDecimal units, boolean ascending) {
+        return (root, query, cb) -> {
+            if (!Long.class.equals(query.getResultType())) {
+                Expression<BigDecimal> price = nightPrice(root, cb, units);
+                query.orderBy(ascending ? cb.asc(price) : cb.desc(price), cb.desc(root.get("id")));
+            }
+            return null;
+        };
+    }
+
+    // ListingPrices.perNight in SQL
+    private static Expression<BigDecimal> nightPrice(From<?, ?> a, CriteriaBuilder cb, BigDecimal units) {
+        Expression<BigDecimal> forMin = a.get("priceForMinGuests");
+        Expression<BigDecimal> forMax = a.get("priceForMaxGuests");
+        Expression<Integer> min = a.get("minGuests");
+        Expression<Integer> max = a.get("maxGuests");
+        // units has decimals (0.67 for a child): every comparison and division is done in numeric
+        Expression<BigDecimal> minDecimal = min.cast(BigDecimal.class);
+        Expression<BigDecimal> maxDecimal = max.cast(BigDecimal.class);
+        Expression<BigDecimal> share = cb.quot(
+                        cb.diff(cb.literal(units), minDecimal),
+                        cb.diff(maxDecimal, minDecimal))
+                .cast(BigDecimal.class);
+        Expression<BigDecimal> between = cb.sum(forMin, cb.prod(cb.diff(forMax, forMin), share));
+        return cb.<BigDecimal>selectCase()
+                .when(cb.or(cb.equal(min, max), cb.ge(minDecimal, units)), forMin)
+                .when(cb.le(maxDecimal, units), forMax)
+                .otherwise(cb.function("round", BigDecimal.class, between, cb.literal(2)));
+    }
+
     private static Subquery<Long> hasFeature(Root<?> root, CriteriaQuery<?> query, CriteriaBuilder cb, Long featureId) {
         Subquery<Long> sq = query.subquery(Long.class);
         Root<Listing> listing = sq.from(Listing.class);
@@ -86,20 +122,20 @@ final class ListingSearchSpecs {
                 .where(cb.equal(listing.get("id"), root.get("id")), cb.equal(feature.get("id"), featureId));
     }
 
-    private static Subquery<Long> availableAccommodations(ListingSearchRequest r, CriteriaQuery<?> query,
-                                                          CriteriaBuilder cb) {
+    private static Subquery<Long> availableAccommodations(ListingSearchRequest r, GuestGroup group, BigDecimal units,
+                                                          CriteriaQuery<?> query, CriteriaBuilder cb) {
         Subquery<Long> sq = query.subquery(Long.class);
         Root<Accommodation> a = sq.from(Accommodation.class);
         List<Predicate> where = new ArrayList<>();
-        if (r.guests() != null) {
-            where.add(cb.le(a.<Integer>get("minGuests"), r.guests()));
-            where.add(cb.ge(a.<Integer>get("maxGuests"), r.guests()));
+        if (group != null) {
+            where.add(cb.le(a.<Integer>get("minGuests"), group.headcount()));
+            where.add(cb.ge(a.<Integer>get("maxGuests"), group.headcount()));
         }
         if (r.minPrice() != null) {
-            where.add(cb.ge(a.<BigDecimal>get("basePricePerNight"), r.minPrice()));
+            where.add(cb.ge(nightPrice(a, cb, units), r.minPrice()));
         }
         if (r.maxPrice() != null) {
-            where.add(cb.le(a.<BigDecimal>get("basePricePerNight"), r.maxPrice()));
+            where.add(cb.le(nightPrice(a, cb, units), r.maxPrice()));
         }
         if (r.dateFrom() != null) {
             LocalDate firstNight = r.dateFrom();
@@ -128,11 +164,14 @@ final class ListingSearchSpecs {
 
     // a tour is shown only with at least one upcoming date that still has room (for the searched dates / guests)
     // a date that takes bookings (TourDate.takesBookings) with enough free places on the date itself (its own maxGuests)
-    private static Subquery<Long> bookableTours(ListingSearchRequest r, LocalDate today, Instant now,
+    private static Subquery<Long> bookableTours(ListingSearchRequest r, GuestGroup group, LocalDate today, Instant now,
                                                 CriteriaQuery<?> query, CriteriaBuilder cb) {
         Subquery<Long> sq = query.subquery(Long.class);
         Root<Tour> t = sq.from(Tour.class);
         List<Predicate> where = new ArrayList<>();
+        if (group != null && group.hasChildren()) {
+            where.add(cb.isTrue(t.get("childrenAllowed")));
+        }
         if (r.minPrice() != null) {
             where.add(cb.ge(t.<BigDecimal>get("pricePerPerson"), r.minPrice()));
         }
@@ -149,7 +188,7 @@ final class ListingSearchSpecs {
                 cb.and(cb.equal(d.get("status"), TourDateStatus.OPEN),
                         cb.greaterThan(d.<Instant>get("minGuestsDeadline"), now))));
         dateWhere.add(cb.greaterThan(d.<LocalDate>get("startDate"), today));
-        int places = r.guests() != null ? r.guests() : 1;
+        int places = group != null ? group.headcount() : 1;
         dateWhere.add(cb.ge(cb.diff(d.<Integer>get("maxGuests"), d.<Integer>get("bookedCount")), places));
         if (r.dateFrom() != null) {
             dateWhere.add(cb.between(d.<LocalDate>get("startDate"), r.dateFrom(), r.dateTo()));

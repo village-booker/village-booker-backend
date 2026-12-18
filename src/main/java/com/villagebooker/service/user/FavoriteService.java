@@ -31,6 +31,7 @@ public class FavoriteService {
     private final FavoriteRepo favoriteRepo;
     private final ListingRepo listingRepo;
     private final MainImages mainImages;
+    private final PublicListingService publicListingService;
     private final Clock clock;
 
     @Transactional(readOnly = true)
@@ -38,7 +39,7 @@ public class FavoriteService {
         Page<Favorite> page = favoriteRepo.findByUserIdAndListingStatusIn(userId, PublicListingService.VISIBLE, pageable);
         Map<Long, String> images = mainImages.forGuests(page.getContent().stream().map(Favorite::getListing).toList());
         return PageResponse.of(page, f -> new FavoriteResponse(
-                PublicListingService.card(f.getListing(), images.get(f.getListing().getId())),
+                publicListingService.card(f.getListing(), images.get(f.getListing().getId())),
                 PublicListingService.bookable(f.getListing()),
                 f.getCreatedAt()));
     }

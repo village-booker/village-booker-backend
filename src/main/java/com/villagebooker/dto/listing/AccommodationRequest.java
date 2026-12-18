@@ -13,7 +13,8 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 
-// create and update of an accommodation; minGuests <= baseGuests <= maxGuests is checked in ListingRequests (spec 1.3)
+// create and update of an accommodation; prices are per night for the whole group at minGuests / maxGuests guests,
+// priceForMaxGuests >= priceForMinGuests (equal when minGuests == maxGuests) is checked in ListingRequests (spec 1.3)
 public record AccommodationRequest(
         @NotBlank @Size(max = 150) String name,
         @Size(max = 4000) String description,
@@ -30,9 +31,8 @@ public record AccommodationRequest(
         @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal depositPercentage,
         @Min(0) @Max(365) Integer freeCancellationDays,
         @DecimalMin("0") @DecimalMax("100") @Digits(integer = 3, fraction = 2) BigDecimal refundPercentage,
-        @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal basePricePerNight,
-        @NotNull @Min(1) @Max(1000) Integer baseGuests,
-        @NotNull @DecimalMin("0") @Digits(integer = 17, fraction = 2) BigDecimal extraGuestPrice,
+        @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal priceForMinGuests,
+        @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 17, fraction = 2) BigDecimal priceForMaxGuests,
         @NotNull @Min(0) @Max(100) Integer doubleBedCount,
         @NotNull @Min(0) @Max(100) Integer singleBedCount,
         @NotNull @Min(1) @Max(100) Integer roomCount

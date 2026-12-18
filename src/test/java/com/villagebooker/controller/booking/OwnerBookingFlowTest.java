@@ -208,11 +208,11 @@ class OwnerBookingFlowTest {
         Long dateId = bookings.createDate(owner, tourId, d.plusDays(10));
         Long first = BookingTestSupport.idOf(bookings.bookTour(guest, dateId, 1).andExpect(status().isCreated()));
         bookings.bookTour(support.userToken(), dateId, 1).andExpect(status().isCreated());
-        assertDate(dateId, 2, TourDateStatus.CONFIRMED);
+        // the minimum is decided only at its deadline (scheduler)
+        assertDate(dateId, 2, TourDateStatus.OPEN);
 
         reject(owner, first, null).andExpect(jsonPath("$.booking.status").value("REJECTED"));
 
-        // below the minimum (2) before the deadline: open again
         assertDate(dateId, 1, TourDateStatus.OPEN);
     }
 

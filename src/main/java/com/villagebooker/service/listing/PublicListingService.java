@@ -75,6 +75,7 @@ public class PublicListingService {
     private final BookingRepo bookingRepo;
     private final UnavailablePeriodRepo unavailablePeriodRepo;
     private final MainImages mainImages;
+    private final ListingPrices prices;
     private final Clock clock;
 
     @Transactional(readOnly = true)
@@ -82,18 +83,34 @@ public class PublicListingService {
         LocalDate today = AppTime.today(clock);
         Instant now = Instant.now(clock);
         checkSearch(request, today);
+        GuestGroup group = searchedGroup(request);
+        if (group != null) {
+            prices.checkChildAges(group);
+        }
+        BigDecimal units = prices.priceUnits(group != null ? group : GuestGroup.SEARCH_DEFAULT);
         ListingSort sort = request.sort() != null ? request.sort() : ListingSort.NEWEST;
         PageRequest pageable = PageRequest.of(page.getPageNumber(), page.getPageSize(), sortOf(sort, request.type()));
 
         // with a type the subtype repository is used, because only there the price can be sorted on
         Page<? extends Listing> result = switch (request.type()) {
-            case null -> listingRepo.findAll(PublicListingService.<Listing>spec(request, today, now, sort), pageable);
-            case ACCOMMODATION ->
-                    accommodationRepo.findAll(PublicListingService.<Accommodation>spec(request, today, now, sort), pageable);
-            case TOUR -> tourRepo.findAll(PublicListingService.<Tour>spec(request, today, now, sort), pageable);
+            case null -> listingRepo.findAll(
+                    PublicListingService.<Listing>spec(request, group, units, today, now, sort), pageable);
+            case ACCOMMODATION -> accommodationRepo.findAll(
+                    PublicListingService.<Accommodation>spec(request, group, units, today, now, sort), pageable);
+            case TOUR -> tourRepo.findAll(
+                    PublicListingService.<Tour>spec(request, group, units, today, now, sort), pageable);
         };
         Map<Long, String> images = mainImages.forGuests(result.getContent());
-        return PageResponse.of(result, listing -> card(listing, request, images.get(listing.getId())));
+        return PageResponse.of(result, listing -> card(listing, request, group, images.get(listing.getId())));
+    }
+
+    // null when the search names nobody; adults default to two when only children are given
+    private static GuestGroup searchedGroup(ListingSearchRequest r) {
+        boolean children = r.childAges() != null && !r.childAges().isEmpty();
+        if (r.adults() == null && !children) {
+            return null;
+        }
+        return new GuestGroup(r.adults() != null ? r.adults() : GuestGroup.SEARCH_DEFAULT.adults(), r.childAges());
     }
 
     @Transactional(readOnly = true)
@@ -182,46 +199,54 @@ public class PublicListingService {
         return new BadRequestException(ErrorCode.DATE_RANGE_INVALID, message, Map.of("maxDays", MAX_SEARCH_DAYS));
     }
 
-    private static <T extends Listing> Specification<T> spec(ListingSearchRequest request, LocalDate today,
-                                                             Instant now, ListingSort sort) {
-        Specification<T> search = ListingSearchSpecs.search(request, today, now);
+    private static <T extends Listing> Specification<T> spec(ListingSearchRequest request, GuestGroup group,
+                                                             BigDecimal units, LocalDate today, Instant now,
+                                                             ListingSort sort) {
+        Specification<T> search = ListingSearchSpecs.search(request, group, units, today, now);
+        boolean byNightPrice = request.type() == ListingType.ACCOMMODATION
+                && (sort == ListingSort.PRICE_ASC || sort == ListingSort.PRICE_DESC);
+        if (byNightPrice) {
+            return search.and(ListingSearchSpecs.orderByNightPrice(units, sort == ListingSort.PRICE_ASC));
+        }
         return sort == ListingSort.RATING ? search.and(ListingSearchSpecs.orderByRating()) : search;
     }
 
+    // accommodation price depends on the group, so it is sorted in the specification (orderByNightPrice)
     private static Sort sortOf(ListingSort sort, ListingType type) {
         Sort newest = Sort.by(Sort.Direction.DESC, "id");
-        String price = type == ListingType.TOUR ? "pricePerPerson" : "basePricePerNight";
         return switch (sort) {
             case NEWEST -> newest;
             case RATING -> Sort.unsorted();
-            case PRICE_ASC -> Sort.by(Sort.Direction.ASC, price).and(newest);
-            case PRICE_DESC -> Sort.by(Sort.Direction.DESC, price).and(newest);
+            case PRICE_ASC, PRICE_DESC -> type == ListingType.TOUR
+                    ? Sort.by(sort == ListingSort.PRICE_ASC ? Sort.Direction.ASC : Sort.Direction.DESC,
+                    "pricePerPerson").and(newest)
+                    : Sort.unsorted();
         };
     }
 
-    // a card without search data: price per night / per person, no total
-    public static ListingCardResponse card(Listing listing, String mainImageUrl) {
-        return card((Listing) Hibernate.unproxy(listing), ListingSearchRequest.EMPTY, mainImageUrl);
+    // a card without search data: accommodation priced for two adults, no total
+    public ListingCardResponse card(Listing listing, String mainImageUrl) {
+        return card((Listing) Hibernate.unproxy(listing), ListingSearchRequest.EMPTY, null, mainImageUrl);
     }
 
-    private static ListingCardResponse card(Listing listing, ListingSearchRequest r, String mainImageUrl) {
+    private ListingCardResponse card(Listing listing, ListingSearchRequest r, GuestGroup group, String mainImageUrl) {
         ListingType type;
         BigDecimal price;
         BigDecimal total = null;
         switch (listing) {
             case Accommodation a -> {
                 type = ListingType.ACCOMMODATION;
-                price = a.getBasePricePerNight();
+                GuestGroup priced = group != null ? group : GuestGroup.SEARCH_DEFAULT;
+                price = prices.accommodationPerNight(a, priced);
                 if (r.dateFrom() != null) {
-                    int guests = r.guests() != null ? r.guests() : a.getMinGuests();
-                    total = ListingPrices.accommodationTotal(a, guests, r.dateFrom(), r.dateTo());
+                    total = prices.accommodationTotal(a, priced, r.dateFrom(), r.dateTo());
                 }
             }
             case Tour t -> {
                 type = ListingType.TOUR;
                 price = t.getPricePerPerson();
-                if (r.guests() != null) {
-                    total = ListingPrices.tourTotal(t, r.guests());
+                if (group != null) {
+                    total = prices.tourTotal(t, group);
                 }
             }
             default -> throw new IllegalStateException("Unknown listing type: " + listing.getClass());

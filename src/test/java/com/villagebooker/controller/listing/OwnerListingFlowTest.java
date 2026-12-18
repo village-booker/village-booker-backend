@@ -39,7 +39,7 @@ class OwnerListingFlowTest {
     void ownerCreatesAccommodationWaitingForApproval() throws Exception {
         String token = ownerToken();
 
-        create(token, "/accommodations", accommodationJson("FREE", 7, null, 2))
+        create(token, "/accommodations", accommodationJson("FREE", 7, null, 7000))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").isNumber())
                 .andExpect(jsonPath("$.type").value("ACCOMMODATION"))
@@ -47,8 +47,8 @@ class OwnerListingFlowTest {
                 .andExpect(jsonPath("$.name").value("Brvnara na Tari"))
                 .andExpect(jsonPath("$.freeCancellationDays").value(7))
                 .andExpect(jsonPath("$.reviewCount").value(0))
-                .andExpect(jsonPath("$.accommodation.basePricePerNight").value(5000.00))
-                .andExpect(jsonPath("$.accommodation.baseGuests").value(2))
+                .andExpect(jsonPath("$.accommodation.priceForMinGuests").value(4000.00))
+                .andExpect(jsonPath("$.accommodation.priceForMaxGuests").value(7000.00))
                 .andExpect(jsonPath("$.tour").doesNotExist());
     }
 
@@ -60,19 +60,20 @@ class OwnerListingFlowTest {
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.tour.difficulty").value("MODERATE"))
                 .andExpect(jsonPath("$.tour.pricePerPerson").value(3500.00))
+                .andExpect(jsonPath("$.tour.childrenAllowed").value(true))
                 .andExpect(jsonPath("$.accommodation").doesNotExist());
     }
 
     @Test
     void guestWhoIsNotAHostCannotCreate() throws Exception {
-        create(userToken(), "/accommodations", accommodationJson("FREE", 7, null, 2))
+        create(userToken(), "/accommodations", accommodationJson("FREE", 7, null, 7000))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
     }
 
     @Test
     void statusFromTheRequestIsIgnored() throws Exception {
-        String json = accommodationJson("FREE", 7, null, 2).replace("{", "{\"status\": \"APPROVED\", ");
+        String json = accommodationJson("FREE", 7, null, 7000).replace("{", "{\"status\": \"APPROVED\", ");
 
         create(ownerToken(), "/accommodations", json)
                 .andExpect(status().isCreated())
@@ -85,16 +86,35 @@ class OwnerListingFlowTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.errors.name.code").value("NotBlank"))
-                .andExpect(jsonPath("$.errors.basePricePerNight.code").value("NotNull"));
+                .andExpect(jsonPath("$.errors.priceForMinGuests.code").value("NotNull"));
     }
 
     @Test
-    void baseGuestsOutsideGuestRangeReturns400() throws Exception {
-        // minGuests 1, maxGuests 4, baseGuests 6
-        create(ownerToken(), "/accommodations", accommodationJson("FREE", 7, null, 6))
+    void priceForMaxGuestsBelowPriceForMinGuestsReturns400() throws Exception {
+        // 4000 for one guest, 3000 for four
+        create(ownerToken(), "/accommodations", accommodationJson("FREE", 7, null, 3000))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("BASE_GUESTS_OUT_OF_RANGE"))
-                .andExpect(jsonPath("$.params.maxGuests").value(4));
+                .andExpect(jsonPath("$.code").value("GUEST_PRICES_INVALID"));
+    }
+
+    @Test
+    void sameGuestLimitsNeedOnePrice() throws Exception {
+        String token = ownerToken();
+        String single = accommodationJson("FREE", 7, null, 7000).replace("\"maxGuests\": 4", "\"maxGuests\": 1");
+        create(token, "/accommodations", single)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("GUEST_PRICES_INVALID"));
+
+        create(token, "/accommodations", accommodationJson("FREE", 7, null, 4000)
+                        .replace("\"maxGuests\": 4", "\"maxGuests\": 1"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void tourCanBeForAdultsOnly() throws Exception {
+        create(ownerToken(), "/tours", tourJson().replace("}", ", \"childrenAllowed\": false}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.tour.childrenAllowed").value(false));
     }
 
     @Test
@@ -110,24 +130,24 @@ class OwnerListingFlowTest {
     void cancellationTermsMustMatchThePolicy() throws Exception {
         String token = ownerToken();
 
-        create(token, "/accommodations", accommodationJson("FREE", null, null, 2))
+        create(token, "/accommodations", accommodationJson("FREE", null, null, 7000))
                 .andExpect(jsonPath("$.code").value("FREE_CANCELLATION_DAYS_REQUIRED"));
-        create(token, "/accommodations", accommodationJson("FREE", 7, "50", 2))
+        create(token, "/accommodations", accommodationJson("FREE", 7, "50", 7000))
                 .andExpect(jsonPath("$.code").value("REFUND_PERCENTAGE_NOT_ALLOWED"));
-        create(token, "/accommodations", accommodationJson("PARTIAL", 7, null, 2))
+        create(token, "/accommodations", accommodationJson("PARTIAL", 7, null, 7000))
                 .andExpect(jsonPath("$.code").value("REFUND_PERCENTAGE_REQUIRED"));
-        create(token, "/accommodations", accommodationJson("NON_REFUNDABLE", 7, null, 2))
+        create(token, "/accommodations", accommodationJson("NON_REFUNDABLE", 7, null, 7000))
                 .andExpect(jsonPath("$.code").value("FREE_CANCELLATION_DAYS_NOT_ALLOWED"));
 
-        create(token, "/accommodations", accommodationJson("PARTIAL", null, "50", 2))
+        create(token, "/accommodations", accommodationJson("PARTIAL", null, "50", 7000))
                 .andExpect(status().isCreated());
-        create(token, "/accommodations", accommodationJson("NON_REFUNDABLE", null, null, 2))
+        create(token, "/accommodations", accommodationJson("NON_REFUNDABLE", null, null, 7000))
                 .andExpect(status().isCreated());
     }
 
     @Test
     void depositIsNotAllowedWhenPayingOnSite() throws Exception {
-        String json = accommodationJson("FREE", 7, null, 2)
+        String json = accommodationJson("FREE", 7, null, 7000)
                 .replace("\"paymentMethod\": \"COMBINED\"", "\"paymentMethod\": \"ON_SITE\"");
 
         create(ownerToken(), "/accommodations", json)
@@ -138,7 +158,7 @@ class OwnerListingFlowTest {
     @Test
     void ownerSeesOnlyOwnListingsNewestFirst() throws Exception {
         String token = ownerToken();
-        create(token, "/accommodations", accommodationJson("FREE", 7, null, 2)).andExpect(status().isCreated());
+        create(token, "/accommodations", accommodationJson("FREE", 7, null, 7000)).andExpect(status().isCreated());
         Long tourId = idOf(create(token, "/tours", tourJson()));
         create(ownerToken(), "/tours", tourJson()).andExpect(status().isCreated());
 
@@ -149,7 +169,7 @@ class OwnerListingFlowTest {
                 .andExpect(jsonPath("$.content[0].id").value(tourId))
                 .andExpect(jsonPath("$.content[0].price").value(3500.00))
                 .andExpect(jsonPath("$.content[1].type").value("ACCOMMODATION"))
-                .andExpect(jsonPath("$.content[1].price").value(5000.00));
+                .andExpect(jsonPath("$.content[1].price").value(4000.00));
 
         mvc.perform(get(BASE).param("size", "1").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(jsonPath("$.content.length()").value(1))
@@ -237,7 +257,8 @@ class OwnerListingFlowTest {
     }
 
     // minGuests 1, maxGuests 4, COMBINED payment with 20% deposit
-    private static String accommodationJson(String policy, Integer freeDays, String refund, int baseGuests) {
+    // 4000 per night for one guest, priceForMaxGuests for four
+    private static String accommodationJson(String policy, Integer freeDays, String refund, int priceForMaxGuests) {
         return """
                 {"name": "Brvnara na Tari", "description": "Pogled na Drinu",
                  "minGuests": 1, "maxGuests": 4,
@@ -245,9 +266,9 @@ class OwnerListingFlowTest {
                  "latitude": 43.927351, "longitude": 19.431528,
                  "cancellationPolicy": "%s", "paymentMethod": "COMBINED", "depositPercentage": 20,
                  "freeCancellationDays": %s, "refundPercentage": %s,
-                 "basePricePerNight": 5000, "baseGuests": %d, "extraGuestPrice": 1000,
+                 "priceForMinGuests": 4000, "priceForMaxGuests": %d,
                  "doubleBedCount": 1, "singleBedCount": 2, "roomCount": 2}
-                """.formatted(policy, freeDays, refund, baseGuests);
+                """.formatted(policy, freeDays, refund, priceForMaxGuests);
     }
 
     private static String tourJson() {

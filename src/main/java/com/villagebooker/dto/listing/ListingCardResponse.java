@@ -5,8 +5,9 @@ import com.villagebooker.enums.listing.ListingType;
 import java.math.BigDecimal;
 
 // One result of the public search.
-// price: per night (ACCOMMODATION) or per person (TOUR); totalPrice only when the search had enough data
-// (accommodation: dates; tour: guests), see ListingPrices.
+// price: accommodation = one night for the searched group (two adults when the search names nobody), tour = per
+// adult; totalPrice only when the search had enough data (accommodation: dates; tour: adults / childAges),
+// see ListingPrices.
 public record ListingCardResponse(
         Long id,
         ListingType type,

@@ -112,13 +112,14 @@ public record ListingTestSupport(MockMvc mvc, UserRepo userRepo, JwtService jwtS
                 """;
     }
 
+    // per night: 4000 for one guest, 7000 for four, so 5000 for two and 6000 for three adults
     public static String accommodationJson() {
         return """
                 {"name": "Brvnara na Tari", "minGuests": 1, "maxGuests": 4,
                  "place": "Mitrovac", "municipality": "Bajina Bašta",
                  "latitude": 43.927351, "longitude": 19.431528,
                  "cancellationPolicy": "NON_REFUNDABLE", "paymentMethod": "ON_SITE",
-                 "basePricePerNight": 5000, "baseGuests": 2, "extraGuestPrice": 1000,
+                 "priceForMinGuests": 4000, "priceForMaxGuests": 7000,
                  "doubleBedCount": 1, "singleBedCount": 2, "roomCount": 2}
                 """;
     }

@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.List;
 
 // closed interval [startDate, endDate]; departureDate = endDate + 1 for accommodation (last night + 1), null for a tour
 public record BookingResponse(
@@ -25,7 +26,10 @@ public record BookingResponse(
         // tour only: departure time on startDate; endTime only for a one-day tour (startTime + durationHours)
         LocalTime startTime,
         LocalTime endTime,
+        // guestCount = adults + childAges.size()
         Integer guestCount,
+        Integer adults,
+        List<Integer> childAges,
         BigDecimal totalPrice,
         BigDecimal amountDue,
         CancellationPolicy cancellationPolicy,
@@ -48,7 +52,7 @@ public record BookingResponse(
                 tour ? booking.getTourDate().getId() : null,
                 booking.getStartDate(), booking.getEndDate(), tour ? null : booking.getEndDate().plusDays(1),
                 tour ? booking.getTourDate().getStartTime() : null, tour ? booking.getTourDate().getEndTime() : null,
-                booking.getGuestCount(), booking.getTotalPrice(), booking.getAmountDue(),
+                booking.getGuestCount(), booking.getAdults(), List.copyOf(booking.getChildAges()), booking.getTotalPrice(), booking.getAmountDue(),
                 booking.getCancellationPolicy(), booking.getFreeCancellationUntil(), booking.getRefundPercentage(),
                 booking.getDepositPercentage(), booking.getDepositAmount(), booking.getPaymentMethod(), booking.getNote(),
                 booking.getExpiresAt(), booking.getCreatedAt(), booking.getCancelledAt(),

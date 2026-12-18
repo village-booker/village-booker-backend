@@ -104,11 +104,13 @@ class SecurityRulesTest {
     }
 
     @Test
-    void veryLongPasswordOnLoginIsAnOrdinary401NotAServerError() throws Exception {
+    void veryLongPasswordOnLoginIsAValidationErrorNotAServerError() throws Exception {
+        // BCrypt reads at most 72 bytes; LoginRequest stops a longer password before it
         mvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\": \"nobody@example.com\", \"password\": \"" + "a".repeat(5000) + "\"}"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 
     @Test

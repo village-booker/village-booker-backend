@@ -48,9 +48,8 @@ public record ListingResponse(
 ) {
 
     public record AccommodationDetails(
-            BigDecimal basePricePerNight,
-            Integer baseGuests,
-            BigDecimal extraGuestPrice,
+            BigDecimal priceForMinGuests,
+            BigDecimal priceForMaxGuests,
             Integer doubleBedCount,
             Integer singleBedCount,
             Integer roomCount
@@ -61,7 +60,8 @@ public record ListingResponse(
             Integer durationDays,
             Integer durationHours,
             TourDifficulty difficulty,
-            BigDecimal pricePerPerson
+            BigDecimal pricePerPerson,
+            boolean childrenAllowed
     ) {
     }
 
@@ -72,12 +72,13 @@ public record ListingResponse(
         switch (listing) {
             case Accommodation a -> {
                 type = ListingType.ACCOMMODATION;
-                accommodation = new AccommodationDetails(a.getBasePricePerNight(), a.getBaseGuests(),
-                        a.getExtraGuestPrice(), a.getDoubleBedCount(), a.getSingleBedCount(), a.getRoomCount());
+                accommodation = new AccommodationDetails(a.getPriceForMinGuests(), a.getPriceForMaxGuests(),
+                        a.getDoubleBedCount(), a.getSingleBedCount(), a.getRoomCount());
             }
             case Tour t -> {
                 type = ListingType.TOUR;
-                tour = new TourDetails(t.getDurationDays(), t.getDurationHours(), t.getDifficulty(), t.getPricePerPerson());
+                tour = new TourDetails(t.getDurationDays(), t.getDurationHours(), t.getDifficulty(), t.getPricePerPerson(),
+                        t.isChildrenAllowed());
             }
             default -> throw new IllegalStateException("Unknown listing type: " + listing.getClass());
         }

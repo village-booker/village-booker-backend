@@ -88,6 +88,7 @@ class PublicListingFlowTest {
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].id").value(approved))
                 .andExpect(jsonPath("$.content[0].type").value("ACCOMMODATION"))
+                // per night for two adults when the search names nobody
                 .andExpect(jsonPath("$.content[0].price").value(5000));
 
         mvc.perform(get("/api/listings/" + pending)).andExpect(status().isNotFound());
@@ -100,11 +101,18 @@ class PublicListingFlowTest {
         addTourDate(tour, today().plusDays(20));
 
         search("q", name, "type", "TOUR").andExpect(jsonPath("$.totalElements").value(1));
-        // the accommodation takes at most 4 guests, the tour 12
-        search("q", name, "guests", "5")
+        // the accommodation takes at most 4 guests, the tour 12; children of any age count
+        search("q", name, "adults", "5")
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].id").value(tour));
-        search("q", name, "guests", "13").andExpect(jsonPath("$.totalElements").value(0));
+        search("q", name, "adults", "3", "childAges", "1", "childAges", "6")
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(tour));
+        search("q", name, "adults", "3", "childAges", "1").andExpect(jsonPath("$.totalElements").value(2));
+        search("q", name, "adults", "13").andExpect(jsonPath("$.totalElements").value(0));
+        search("q", name, "adults", "1", "childAges", "13")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CHILD_AGE_INVALID"));
     }
 
     @Test
@@ -119,7 +127,7 @@ class PublicListingFlowTest {
         searchDates(d.plusDays(2), d.plusDays(4)).andExpect(jsonPath("$.totalElements").value(0));
         searchDates(d.plusDays(3), d.plusDays(5))
                 .andExpect(jsonPath("$.totalElements").value(1))
-                // 3 guests: (5000 + 1000) * 2 nights
+                // 3 adults: 6000 per night, 2 nights
                 .andExpect(jsonPath("$.content[0].totalPrice").value(12000));
     }
 
@@ -135,14 +143,28 @@ class PublicListingFlowTest {
                 .andExpect(jsonPath("$.totalElements").value(1));
         search("q", name, "dateFrom", start.plusDays(5).toString(), "dateTo", start.plusDays(7).toString())
                 .andExpect(jsonPath("$.totalElements").value(0));
-        search("q", name, "guests", "3")
+        search("q", name, "adults", "3")
+                .andExpect(jsonPath("$.content[0].price").value(3500))
                 .andExpect(jsonPath("$.content[0].totalPrice").value(10500));
+        // a child of 8 pays 67%
+        search("q", name, "adults", "2", "childAges", "8")
+                .andExpect(jsonPath("$.content[0].totalPrice").value(9345));
+    }
+
+    @Test
+    void adultsOnlyTourIsNotFoundWithChildren() throws Exception {
+        Long tour = approved("/tours", tour(name).replace("}", ", \"childrenAllowed\": false}"));
+        addTourDate(tour, today().plusDays(20));
+
+        search("q", name, "adults", "2").andExpect(jsonPath("$.totalElements").value(1));
+        search("q", name, "adults", "2", "childAges", "10").andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
     void priceFilterAndSortNeedAType() throws Exception {
         approved("/accommodations", accommodation(name));
-        approved("/accommodations", accommodation(name).replace("\"basePricePerNight\": 5000", "\"basePricePerNight\": 3000"));
+        // 2000..5000 for 1..4 guests: 3000 for two adults
+        approved("/accommodations", cheaper(accommodation(name)));
 
         search("q", name, "maxPrice", "4000")
                 .andExpect(status().isBadRequest())
@@ -153,6 +175,31 @@ class PublicListingFlowTest {
                 .andExpect(jsonPath("$.content[1].price").value(5000));
         search("q", name, "type", "ACCOMMODATION", "maxPrice", "4000")
                 .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void priceIsForTheSearchedGroup() throws Exception {
+        approved("/accommodations", accommodation(name));
+        approved("/accommodations", cheaper(accommodation(name)));
+
+        // 2 adults + a child of 8 + a baby = 2.67: 4000 + 3000 * 1.67 / 3 = 5670 and 2000 + 3000 * 1.67 / 3 = 3670
+        search("q", name, "type", "ACCOMMODATION", "sort", "PRICE_DESC", "adults", "2", "childAges", "8",
+                "childAges", "2")
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].price").value(5670))
+                .andExpect(jsonPath("$.content[1].price").value(3670));
+        search("q", name, "type", "ACCOMMODATION", "adults", "2", "childAges", "8", "childAges", "2",
+                "minPrice", "5670")
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].price").value(5670));
+        search("q", name, "type", "ACCOMMODATION", "adults", "2", "childAges", "8", "childAges", "2",
+                "maxPrice", "5669.99")
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].price").value(3670));
+        // four adults: the price for maxGuests
+        search("q", name, "type", "ACCOMMODATION", "sort", "PRICE_ASC", "adults", "4")
+                .andExpect(jsonPath("$.content[0].price").value(5000))
+                .andExpect(jsonPath("$.content[1].price").value(7000));
     }
 
     @Test
@@ -277,7 +324,12 @@ class PublicListingFlowTest {
     }
 
     private ResultActions searchDates(LocalDate from, LocalDate to) throws Exception {
-        return search("q", name, "dateFrom", from.toString(), "dateTo", to.toString(), "guests", "3");
+        return search("q", name, "dateFrom", from.toString(), "dateTo", to.toString(), "adults", "3");
+    }
+
+    private static String cheaper(String accommodationJson) {
+        return accommodationJson.replace("\"priceForMinGuests\": 4000", "\"priceForMinGuests\": 2000")
+                .replace("\"priceForMaxGuests\": 7000", "\"priceForMaxGuests\": 5000");
     }
 
     private ResultActions search(String... params) throws Exception {
